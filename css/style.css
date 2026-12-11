@@ -26,7 +26,7 @@ details summary { padding: 6px 2px; font-size: 14px; }
 .slider { display: grid; grid-template-columns: 7.5em 1fr 3em; align-items: center; gap: 6px; font-size: 13px; padding: 3px 2px; }
 .slider input { width: 100%; }
 .slider output { text-align: right; font-variant-numeric: tabular-nums; }
-#reset { margin-top: 6px; width: 100%; }
+#reset, #rim { margin-top: 6px; width: 100%; }
 #tools { flex-wrap: wrap; }
 #tools button { flex: 1 1 22%; white-space: nowrap; }
 .row button { white-space: nowrap; }

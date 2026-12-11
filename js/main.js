@@ -6,7 +6,7 @@ const N = 8;            // 8×8マス
 const RES = 4;          // 道探し用の細かい目（1マスを4分割）
 const Z0 = -1, Z1 = 9.5; // 上に湧く帯、下に枕の帯
 const GW = N * RES, GH = Math.round((Z1 - Z0) * RES);
-const PILLOW = { x: 4, z: 8.95, hw: 1.0 };
+const PILLOW = { x: 4, z: 8.8, hw: 1.0 };
 const ER = 0.13;        // 敵の半径
 const MAX_E = 400;
 const KINDS = [          // 敵の種類：明かりの嫌がり方が違う
@@ -36,7 +36,7 @@ const TOOLSETS = [
 const SLIDERS = [
   ['count', '敵の数', 10, 300, 10, 140],
   ['rate', '湧く勢い(匹/秒)', 2, 40, 1, 10],
-  ['spawnW', '湧く場所の広さ', 0.5, 8, 0.5, 7.5],
+  ['spawnW', '湧き口の広さ', 1, 8, 0.5, 6],
   ['speed', '敵の速さ', 0.4, 2.5, 0.1, 1.0],
   ['hp', '敵の体力', 1, 10, 1, 2],
   ['range', '弓の届く範囲', 1, 4, 0.1, 2.2],
@@ -97,6 +97,17 @@ scene.add(mat);
 const pillow = new THREE.Mesh(new THREE.SphereGeometry(1, 24, 12), lam(0xf7f3ea));
 pillow.scale.set(PILLOW.hw, 0.28, 0.42); pillow.position.set(PILLOW.x, 0.2, PILLOW.z);
 scene.add(pillow);
+// 机のふちの立ち上がり（敵は越えられない）。湧き口の広さで作り直す
+const rim = new THREE.Group(); scene.add(rim);
+const rimMat = lam(0x8a5f3c);
+function buildRim() {
+  rim.clear();
+  const [o0, o1] = [N / 2 - P.spawnW / 2, N / 2 + P.spawnW / 2];
+  const bar = (x0, x1, z0, z1) => { if (x1 - x0 < 0.01) return; const m = new THREE.Mesh(new THREE.BoxGeometry(x1 - x0, 0.1, z1 - z0), rimMat); m.position.set((x0 + x1) / 2, 0.05, (z0 + z1) / 2); rim.add(m); };
+  bar(-0.15, 0, -0.15, N + 0.15); bar(N, N + 0.15, -0.15, N + 0.15);
+  bar(0, o0, -0.15, 0); bar(o1, N, -0.15, 0);
+  bar(0, PILLOW.x - PILLOW.hw, N, N + 0.15); bar(PILLOW.x + PILLOW.hw, N, N, N + 0.15);
+}
 // マス目の線（置くときだけ見せる）
 const gridPts = [];
 for (let i = 0; i <= N; i++) { gridPts.push(i, 0.012, 0, i, 0.012, N, 0, 0.012, i, N, 0.012, i); }
@@ -204,16 +215,23 @@ const cx0 = (it) => it.cells[0][0] + 0.5, cz0 = (it) => it.cells[0][1] + 0.5;
 
 // ---------- 道探し（細かい目の上で、枕までの遠さを全部の点に書いておく） ----------
 const nodeX = (i) => (i + 0.5) / RES, nodeZ = (j) => Z0 + (j + 0.5) / RES;
+const gate = () => [N / 2 - P.spawnW / 2, N / 2 + P.spawnW / 2];
 function blockedNodes(extraCells) {
   const b = new Uint8Array(GW * GH);
   const mark = (cx, cz) => {
     for (let j = 0; j < RES; j++) for (let i = 0; i < RES; i++) b[((cz - Z0) * RES + j) * GW + cx * RES + i] = 1;
   };
   for (const it of items) if (isSolid(it)) for (const [x, z] of it.cells) mark(x, z);
+  // 机のふち：マス目の外は、湧き口と枕の前だけ通れる
+  const [o0, o1] = gate();
+  for (let j = 0; j < GH; j++) for (let i = 0; i < GW; i++) {
+    const x = nodeX(i), z = nodeZ(j);
+    if ((z < 0 && (x < o0 || x > o1)) || (z > N && Math.abs(x - PILLOW.x) > PILLOW.hw)) b[j * GW + i] = 1;
+  }
   if (extraCells) for (const [x, z] of extraCells) mark(x, z);
   return b;
 }
-function isGoal(i, j) { return nodeZ(j) > 8.6 && Math.abs(nodeX(i) - PILLOW.x) < PILLOW.hw; }
+function isGoal(i, j) { return nodeZ(j) > 8.25 && Math.abs(nodeX(i) - PILLOW.x) < PILLOW.hw; }
 const NB = [[1, 0, 1], [-1, 0, 1], [0, 1, 1], [0, -1, 1], [1, 1, 1.4142], [1, -1, 1.4142], [-1, 1, 1.4142], [-1, -1, 1.4142]];
 function canStep(b, i, j, di, dj) {
   const ni = i + di, nj = j + dj;
@@ -335,7 +353,7 @@ function spawnEnemy() {
   const r = Math.random() * 100, kind = r < P.timid ? 0 : r < P.timid + P.brave ? 2 : 1;
   enemies.push({
     kind,
-    x: Math.max(0.2, Math.min(N - 0.2, N / 2 + (Math.random() - 0.5) * P.spawnW)), z: Z0 + 0.2 + Math.random() * 0.5, vx: 0, vz: 0.5,
+    x: N / 2 + (Math.random() - 0.5) * (P.spawnW - 0.4), z: Z0 + 0.2 + Math.random() * 0.5, vx: 0, vz: 0.5,
     hp: P.hp, incoming: 0, f: kind * VAR + ((Math.random() * VAR) | 0), ph: a, sp: 0.8 + Math.random() * 0.4, dying: 0, eat: null,
   });
 }
@@ -369,6 +387,7 @@ function fieldDir(e) {
 function stepEnemies(dt) {
   const act = activeItems();
   const candies = mode === 2 ? act.filter((it) => it.type === 'candy' && it.hp > 0) : [];
+  const [g0, g1] = gate();
   const posts = act.filter((it) => it.type === 'tower' || it.type === 'light');
   for (const e of enemies) {
     if (e.dying) { e.dying += dt; continue; }
@@ -425,7 +444,10 @@ function stepEnemies(dt) {
       }
     }
     e.x = Math.max(ER, Math.min(N - ER, e.x)); e.z = Math.max(Z0 + ER, Math.min(Z1 - ER, e.z));
-    if (e.z > 8.55 && Math.abs(e.x - PILLOW.x) < PILLOW.hw + 0.1) { e.gone = true; reached++; }
+    // 机のふち（湧き口と枕の前だけ開いている）
+    if (e.z < ER) { if (e.x < g0 || e.x > g1) e.z = ER; else if (e.z < 0) e.x = Math.max(g0 + ER, Math.min(g1 - ER, e.x)); }
+    if (e.z > N - ER) { if (Math.abs(e.x - PILLOW.x) > PILLOW.hw) e.z = N - ER; else if (e.z > N) e.x = Math.max(PILLOW.x - PILLOW.hw + ER, Math.min(PILLOW.x + PILLOW.hw - ER, e.x)); }
+    if (e.z > N + 0.3) { e.gone = true; reached++; }
   }
   for (const c of candies) if (c.hp <= 0) { c.hp = 0; }
   for (const it of items) if (it.type === 'candy') refreshItemLook(it);
@@ -624,6 +646,18 @@ document.getElementById('clear').onclick = () => {
   items = items.filter((it) => !victims.includes(it)); rebuildFields();
   toast(mine.length ? `${MODES[mode].name}を片づけました（もう一度押すと弓矢も）` : '弓矢を片づけました', 2500);
 };
+function fixGate() { // 湧き口を狭めて道がふさがったら、積み木を新しい順に外す
+  const pm = mode; mode = 0; let moved = 0;
+  while (!pathStillOpen()) { const b = items.filter((it) => it.type === 'block').pop(); if (!b) break; scene.remove(b.mesh); items = items.filter((it) => it !== b); moved++; }
+  mode = pm; if (moved) toast('道をふさぐ積み木をどかしました');
+}
+// ふちの見た目（低い縁／見えない）。どちらでも敵が通れる範囲は同じ
+let rimShown = true;
+try { rimShown = localStorage.getItem('toy-td-sandbox-rim') !== '0'; } catch (e) { /* 無視 */ }
+const rimBtn = document.getElementById('rim');
+function showRim() { rim.visible = rimShown; rimBtn.textContent = `ふちの見た目：${rimShown ? '低い縁' : '見えない'}（押して切り替え）`; }
+rimBtn.onclick = () => { rimShown = !rimShown; try { localStorage.setItem('toy-td-sandbox-rim', rimShown ? '1' : '0'); } catch (e) { /* 無視 */ } showRim(); };
+showRim();
 const slidersEl = document.getElementById('sliders');
 function buildSliders() {
   slidersEl.innerHTML = '';
@@ -636,12 +670,13 @@ function buildSliders() {
       P[key] = +inp.value; out.textContent = P[key]; saveTune();
       if (key === 'candyHp') for (const it of items) if (it.type === 'candy' && !running) it.hp = P.candyHp;
       for (const it of items) refreshItemLook(it);
-      if (['lightR', 'lightHate', 'spread', 'crowd'].includes(key)) rebuildFields();
+      if (key === 'spawnW') { fixGate(); buildRim(); }
+      if (['lightR', 'lightHate', 'spread', 'crowd', 'spawnW'].includes(key)) rebuildFields();
     };
     row.append(name, inp, out); slidersEl.appendChild(row);
   }
 }
-document.getElementById('reset').onclick = () => { for (const s of SLIDERS) P[s[0]] = s[5]; saveTune(); buildSliders(); for (const it of items) refreshItemLook(it); rebuildFields(); };
+document.getElementById('reset').onclick = () => { for (const s of SLIDERS) P[s[0]] = s[5]; saveTune(); buildSliders(); fixGate(); buildRim(); for (const it of items) refreshItemLook(it); rebuildFields(); };
 
 // ---------- はじめの並び（すぐ見比べられるように少し置いておく） ----------
 function preset() {
@@ -656,5 +691,5 @@ function preset() {
   put('light', 4, 1, 0, 1); put('light', 0, 3, 0, 1); put('light', 3, 4, 0, 1); put('light', 7, 5, 0, 1);
   put('candy', 4, 5, 0, 2); put('candy', 0, 4, 0, 2);
 }
-buildSliders(); preset(); setMode(0); fitCamera(); requestAnimationFrame(frame);
+buildSliders(); buildRim(); preset(); setMode(0); fitCamera(); requestAnimationFrame(frame);
 window.__tb = { P, get items() { return items; }, get enemies() { return enemies; }, get stats() { return { killed, reached, running, toSpawn }; }, place, setMode };
