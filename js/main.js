@@ -12,7 +12,7 @@ const MAX_E = 400;
 const KINDS = [          // 敵の種類：明かりの嫌がり方が違う
   { name: '臆病', hate: 2.5, size: 0.82, color: 0x8f9bc4 },
   { name: 'ふつう', hate: 1, size: 1, color: 0x5a5470 },
-  { name: '勇敢', hate: 0.12, size: 1.2, color: 0x7a3b3b },
+  { name: '勇敢', hate: 0.3, size: 1.2, color: 0x7a3b3b },
 ];
 const VAR = 3;          // 種類ごとに3通りの性格（個体差）
 const FIELDS = KINDS.length * VAR;
@@ -34,24 +34,31 @@ const TOOLSETS = [
   [['tower', '🏹 弓矢'], ['candy', '🍬 お菓子'], ['erase', '🗑 けす']],
 ];
 const SLIDERS = [
-  ['count', '敵の数', 10, 300, 10, 80],
+  ['count', '敵の数', 10, 300, 10, 140],
   ['rate', '湧く勢い(匹/秒)', 2, 40, 1, 10],
   ['spawnW', '湧く場所の広さ', 0.5, 8, 0.5, 7.5],
   ['speed', '敵の速さ', 0.4, 2.5, 0.1, 1.0],
   ['hp', '敵の体力', 1, 10, 1, 2],
   ['range', '弓の届く範囲', 1, 4, 0.1, 2.2],
   ['fire', '弓の連射(発/秒)', 0.5, 5, 0.5, 2],
-  ['lightR', '明かりの範囲', 0.6, 2.5, 0.1, 1.2],
-  ['lightHate', '明かりの嫌がり度', 0, 20, 1, 8],
+  ['lightR', '明かりの範囲', 0.6, 2.5, 0.1, 1.9],
+  ['lightHate', '明かりの嫌がり度', 0, 20, 1, 11],
   ['spread', '個体差の幅', 0, 2, 0.1, 0.8],
-  ['timid', '臆病な子(%)', 0, 100, 5, 30],
-  ['brave', '勇敢な子(%)', 0, 100, 5, 20],
+  ['timid', '臆病な子(%)', 0, 100, 5, 40],
+  ['brave', '勇敢な子(%)', 0, 100, 5, 10],
   ['crowd', '混雑の嫌がり度', 0, 5, 0.25, 1.5],
   ['candyR', 'お菓子の匂う範囲', 1, 5, 0.1, 2.5],
   ['candyHp', 'お菓子の量', 10, 400, 10, 150],
 ];
 const P = {};
 for (const s of SLIDERS) P[s[0]] = s[5];
+// つまみの値は端末に保存する（再読み込みしても残る）
+const SAVE_KEY = 'toy-td-sandbox-tune';
+try {
+  const saved = JSON.parse(localStorage.getItem(SAVE_KEY) || '{}');
+  for (const [key, , min, max] of SLIDERS) if (typeof saved[key] === 'number' && saved[key] >= min && saved[key] <= max) P[key] = saved[key];
+} catch (e) { /* 保存が使えない環境では初期値のまま */ }
+const saveTune = () => { try { localStorage.setItem(SAVE_KEY, JSON.stringify(P)); } catch (e) { /* 無視 */ } };
 
 // ---------- 状態 ----------
 let mode = 0, tool = 'tower', rot = 0, timeScale = 1;
@@ -626,7 +633,7 @@ function buildSliders() {
     const inp = document.createElement('input'); Object.assign(inp, { type: 'range', min, max, step: stepv, value: P[key] });
     const out = document.createElement('output'); out.textContent = P[key];
     inp.oninput = () => {
-      P[key] = +inp.value; out.textContent = P[key];
+      P[key] = +inp.value; out.textContent = P[key]; saveTune();
       if (key === 'candyHp') for (const it of items) if (it.type === 'candy' && !running) it.hp = P.candyHp;
       for (const it of items) refreshItemLook(it);
       if (['lightR', 'lightHate', 'spread', 'crowd'].includes(key)) rebuildFields();
@@ -634,7 +641,7 @@ function buildSliders() {
     row.append(name, inp, out); slidersEl.appendChild(row);
   }
 }
-document.getElementById('reset').onclick = () => { for (const s of SLIDERS) P[s[0]] = s[5]; buildSliders(); for (const it of items) refreshItemLook(it); rebuildFields(); };
+document.getElementById('reset').onclick = () => { for (const s of SLIDERS) P[s[0]] = s[5]; saveTune(); buildSliders(); for (const it of items) refreshItemLook(it); rebuildFields(); };
 
 // ---------- はじめの並び（すぐ見比べられるように少し置いておく） ----------
 function preset() {
