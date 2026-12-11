@@ -297,7 +297,7 @@ function applyMood() {
 
 // ---------- 盤面の広さ・広げる場所を選ぶ画面 ----------
 const board = { ...START }, shown = { ...START };
-let expanding = false, margin = 2;
+let expanding = false, margin = 2, gridOn = true; // マス目は遊んでいる間だけ。広げる画面では消す
 function candidates() {
   const c = [];
   if (board.x0 > LIMIT.x0) c.push({ k: 'x0', v: board.x0 - STEP, r: [board.x0 - STEP, board.z0, board.x0, board.z1] });
@@ -316,7 +316,7 @@ function setHint() {
 function setExpanding(on) {
   cands = on ? candidates() : [];
   expanding = on && cands.length > 0;
-  U.uCandOn.value = expanding ? 1 : 0; U.uHover.value = -1;
+  U.uCandOn.value = expanding ? 1 : 0; U.uHover.value = -1; U.uGrid.value = gridOn && !expanding ? 1 : 0;
   U.uCand.value.forEach((v, i) => { const c = cands[i]; if (c) v.set(...c.r); else v.set(0, 0, 0, 0); });
   plus.forEach((p, i) => { const c = cands[i]; p.visible = expanding && !!c; if (c) p.position.set((c.r[0] + c.r[2]) / 2, 2.2, (c.r[1] + c.r[3]) / 2); });
   const b = document.getElementById('expand');
@@ -359,12 +359,12 @@ for (const k of Object.keys(MOODS)) { const b = document.createElement('button')
 document.getElementById('expand').onclick = () => setExpanding(!expanding);
 document.getElementById('resetBoard').onclick = () => { Object.assign(board, START); setExpanding(false); };
 const toggle = (id, fn) => { const b = document.getElementById(id); b.onclick = () => { fn(b.classList.toggle('on')); }; };
-toggle('grid', (on) => { U.uGrid.value = on ? 1 : 0; });
+toggle('grid', (on) => { gridOn = on; U.uGrid.value = on && !expanding ? 1 : 0; });
 toggle('aura', (on) => { U.uAuraOn.value = on ? 1 : 0; auraGroup.visible = on; });
 toggle('foes', (on) => { enemies.visible = on; });
 document.getElementById('rotL').onclick = () => { yawTo -= HP; };
 document.getElementById('rotR').onclick = () => { yawTo += HP; };
-if (q.get('grid')) document.getElementById('grid').click();
+if (q.get('grid') === '0') document.getElementById('grid').click();
 if (q.get('rot')) { yaw = yawTo = +q.get('rot') * HP; }
 for (const k of (q.get('grow') || '').split(',').filter(Boolean)) { const c = candidates().find((c) => c.k === k); if (c) board[c.k] = c.v; }
 Object.assign(shown, board);
