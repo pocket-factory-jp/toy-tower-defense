@@ -11,8 +11,10 @@ const TILT = 52, SPIN = 45, FOV = 32; // おためし箱と同じ視点
 const START = { x0: -6, z0: -8, x1: 4, z1: 2 };   // 最初の盤面 10×10。奥の辺（z0）はベッドの前で固定
 const LIMIT = { x0: -10, x1: 8, z1: 10 };          // 18×18 まで広がる
 const STEP = 4;
-const WIN = { z: 0.5, y: 3.9, s: 0.85 };               // 左の壁の窓
-const MOON_DIR = new THREE.Vector3(1, -0.8, -0.25).normalize(); // 月の光が進む向き
+const WIN = { z: 3, y: 3.9, s: 0.85 };               // 左の壁の窓
+const MOON_DIR = new THREE.Vector3(1, -1.3, -0.25).normalize(); // 月の光が進む向き（影の向き）
+// 窓の形の光は急な角度で落として、壁ぎわ＝盤面がいちばん広がっても届かない所に置く（盤面の縁を見やすく）
+const PATCH_DIR = new THREE.Vector3(1, -2.3, -0.3).normalize();
 
 // ---------- 暗さの案 ----------
 const MOODS = {
@@ -53,7 +55,7 @@ const U = {
   uDim: { value: 0.4 }, uInside: { value: 1 }, uTint: { value: new THREE.Color() }, uTime: { value: 0 }, uGrid: { value: 0 }, uAuraOn: { value: 1 },
   uAura: { value: new THREE.Color(0xbfeaff) }, uAura2: { value: new THREE.Color(0x8fb0ff) },
   uCand: { value: [new THREE.Vector4(), new THREE.Vector4(), new THREE.Vector4()] }, uCandOn: { value: 0 }, uHover: { value: -1 },
-  uSpot: { value: new THREE.Vector4(0, -99, 0, 1) }, uMoonDir: { value: MOON_DIR }, uMoonCol: { value: new THREE.Color() },
+  uSpot: { value: new THREE.Vector4(0, -99, 0, 1) }, uMoonDir: { value: PATCH_DIR }, uMoonCol: { value: new THREE.Color() },
   uWin: { value: new THREE.Vector4(WIN.z - 4 * WIN.s, WIN.z + 4 * WIN.s, WIN.y, WIN.y + 9 * WIN.s) }, uWallX: { value: -W },
 };
 const SD_GLSL = `
@@ -72,13 +74,13 @@ function patch(m) {
       .replace('#include <project_vertex>', '#include <project_vertex>\nvWp=(modelMatrix*vec4(transformed,1.0)).xyz;');
     s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec3 vWp;' + SD_GLSL)
       .replace('#include <opaque_fragment>', `
-      { float sd=boardSd(vWp.xz); float k=smoothstep(-0.3,1.8,sd);
+      { float sd=boardSd(vWp.xz); float k=smoothstep(-0.3,1.8,sd); float k0=k;
         k*=smoothstep(0.4,1.0,distance(vWp,uSpot.xyz)/uSpot.w);            // 眠る子のまわりは暗くしない
         vec3 lit=(outgoingLight-totalEmissiveRadiance)*mix(uInside,1.0,smoothstep(-0.6,0.6,sd));   // 盤面の中だけ明るく
         // 窓から差す月の光（窓の形のまま床や物に落ちる）
         float t=(vWp.x-uWallX)/uMoonDir.x; vec3 qw=vWp-uMoonDir*t;
         float mn=smoothstep(uWin.x,uWin.x+0.6,qw.z)*smoothstep(uWin.y,uWin.y-0.6,qw.z)*smoothstep(uWin.z,uWin.z+0.6,qw.y)*smoothstep(uWin.w,uWin.w-0.6,qw.y);
-        mn*=smoothstep(0.12,0.5,abs(qw.z-(uWin.x+uWin.y)*0.5))*smoothstep(0.12,0.5,abs(qw.y-mix(uWin.z,uWin.w,0.52)))*step(uWallX+0.4,vWp.x);
+        mn*=smoothstep(0.12,0.5,abs(qw.z-(uWin.x+uWin.y)*0.5))*smoothstep(0.12,0.5,abs(qw.y-mix(uWin.z,uWin.w,0.52)))*step(uWallX+0.4,vWp.x)*mix(0.2,1.0,k0);   // 万一盤面にかかっても中では弱める
         // 広げる候補の場所
         float cin=0.0, cedge=0.0;
         for(int i=0;i<3;i++){ vec4 r=uCand[i]; if(r.z-r.x>0.1){ float s=rectSd(vWp.xz,r.xy,r.zw,0.5); float hv=(abs(uHover-float(i))<0.5)?1.0:0.55;
@@ -96,7 +98,7 @@ function patch(m) {
         outgoingLight=c+totalEmissiveRadiance; }
       #include <opaque_fragment>`);
   };
-  m.customProgramCacheKey = () => 'board3';
+  m.customProgramCacheKey = () => 'board4';
   return m;
 }
 const std = (c, o = {}) => patch(new THREE.MeshStandardMaterial({ color: c, roughness: 0.85, ...o }));
