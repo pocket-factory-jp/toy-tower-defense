@@ -2,14 +2,38 @@
 <html lang="ja">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Toy Tower Defense</title>
-<style>
-  body { margin: 0; min-height: 100vh; display: grid; place-content: center; text-align: center; padding: 24px; box-sizing: border-box; font-family: system-ui, sans-serif; background: #eef7ee; color: #223322; }
-</style>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<title>Toy Tower Defense おためし箱</title>
+<link rel="stylesheet" href="css/style.css?v=1">
 </head>
 <body>
-<h1>Toy Tower Defense</h1>
-<p>ただいま準備中です。</p>
+<div id="app">
+  <div id="stage">
+    <canvas id="view"></canvas>
+    <div id="stats"></div>
+    <div id="version">おためし箱 v1</div>
+    <div id="toast"></div>
+  </div>
+  <div id="panel">
+    <div class="row tabs" id="modes">
+      <button data-mode="0">🧱 積み木の壁</button>
+      <button data-mode="1">💡 明かり</button>
+      <button data-mode="2">🍬 お菓子</button>
+    </div>
+    <p id="hint"></p>
+    <div class="row" id="tools"></div>
+    <div class="row">
+      <button id="start" class="primary">▶ スタート</button>
+      <button id="speed">速さ ×1</button>
+      <button id="clear">片づける</button>
+    </div>
+    <details id="tune">
+      <summary>調整つまみ</summary>
+      <div id="sliders"></div>
+      <button id="reset">つまみを元に戻す</button>
+    </details>
+  </div>
+</div>
+<script type="module" src="js/main.js?v=1"></script>
 </body>
 </html>

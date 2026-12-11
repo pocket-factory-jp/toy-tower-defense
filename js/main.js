@@ -1,0 +1,577 @@
+// おためし箱：敵の誘導3方式（積み木の壁・避けさせる明かり・寄せるお菓子）を見比べる
+import * as THREE from '../vendor/three.min.js';
+
+// ---------- 盤面の決まりごと ----------
+const N = 8;            // 8×8マス
+const RES = 4;          // 道探し用の細かい目（1マスを4分割）
+const Z0 = -1, Z1 = 9.5; // 上に湧く帯、下に枕の帯
+const GW = N * RES, GH = Math.round((Z1 - Z0) * RES);
+const PILLOW = { x: 4, z: 8.95, hw: 1.0 };
+const ER = 0.13;        // 敵の半径
+const MAX_E = 400;
+const FIELDS = 3;       // 道のばらつき用に3通りの「好み」を作る
+
+const MODES = [
+  { name: '積み木の壁', hint: '積み木を置くと、敵は回り込んで進みます。道を完全にふさぐ置き方はできません。' },
+  { name: '明かり', hint: 'ナイトライトの明るい所を敵は避けます。避けて通れないときは突っ切ります。' },
+  { name: 'お菓子', hint: 'お菓子の近くを通った敵は寄ってきてかじります。食べ尽くすと、また枕へ向かいます。' },
+];
+const SHAPES = {
+  b1: [[0, 0]],
+  b2: [[0, 0], [1, 0]],
+  b3: [[-1, 0], [0, 0], [1, 0]],
+  bL: [[0, 0], [1, 0], [0, 1]],
+};
+const TOOLSETS = [
+  [['tower', '🏹 弓矢'], ['b1', '■'], ['b2', '■■'], ['b3', '■■■'], ['bL', '▙ L字'], ['rot', '⟳ 回す'], ['erase', '🗑 けす']],
+  [['tower', '🏹 弓矢'], ['light', '💡 明かり'], ['erase', '🗑 けす']],
+  [['tower', '🏹 弓矢'], ['candy', '🍬 お菓子'], ['erase', '🗑 けす']],
+];
+const SLIDERS = [
+  ['count', '敵の数', 10, 300, 10, 80],
+  ['rate', '湧く勢い(匹/秒)', 2, 40, 1, 10],
+  ['speed', '敵の速さ', 0.4, 2.5, 0.1, 1.0],
+  ['hp', '敵の体力', 1, 10, 1, 2],
+  ['range', '弓の届く範囲', 1, 4, 0.1, 2.2],
+  ['fire', '弓の連射(発/秒)', 0.5, 5, 0.5, 2],
+  ['lightR', '明かりの範囲', 0.6, 2.5, 0.1, 1.2],
+  ['lightHate', '明かりの嫌がり度', 1, 20, 1, 8],
+  ['candyR', 'お菓子の匂う範囲', 1, 5, 0.1, 2.5],
+  ['candyHp', 'お菓子の量', 10, 400, 10, 150],
+];
+const P = {};
+for (const s of SLIDERS) P[s[0]] = s[5];
+
+// ---------- 状態 ----------
+let mode = 0, tool = 'tower', rot = 0, timeScale = 1;
+let items = [];      // {type, mode(null=共通), cells, mesh, ...}
+let enemies = [];
+let arrows = [];
+let fields = [];
+let solid = new Uint8Array(N * N);
+let running = false, toSpawn = 0, spawnAcc = 0, waveTotal = 0;
+let killed = 0, reached = 0, clock = 0;
+let nextColor = 0;
+
+// ---------- three.js の準備 ----------
+const canvas = document.getElementById('view');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x171d33);
+const camera = new THREE.PerspectiveCamera(32, 1, 0.1, 200);
+scene.add(new THREE.HemisphereLight(0xcfd8ff, 0x40405a, 1.5));
+const sun = new THREE.DirectionalLight(0xfff0d8, 1.6);
+sun.position.set(-4, 10, 6);
+scene.add(sun);
+
+const lam = (c, o = {}) => new THREE.MeshLambertMaterial({ color: c, ...o });
+const flat = (c, opacity) => new THREE.MeshBasicMaterial({ color: c, transparent: true, opacity, depthWrite: false });
+
+// 机
+const desk = new THREE.Mesh(new THREE.BoxGeometry(N + 0.8, 0.5, Z1 - Z0 + 0.6), lam(0xb98a5e));
+desk.position.set(N / 2, -0.25, (Z0 + Z1) / 2);
+scene.add(desk);
+const mat = new THREE.Mesh(new THREE.PlaneGeometry(N, N), lam(0xd9b98c));
+mat.rotation.x = -Math.PI / 2; mat.position.set(N / 2, 0.005, N / 2);
+scene.add(mat);
+// 枕
+const pillow = new THREE.Mesh(new THREE.SphereGeometry(1, 24, 12), lam(0xf7f3ea));
+pillow.scale.set(PILLOW.hw, 0.28, 0.42); pillow.position.set(PILLOW.x, 0.2, PILLOW.z);
+scene.add(pillow);
+// マス目の線（置くときだけ見せる）
+const gridPts = [];
+for (let i = 0; i <= N; i++) { gridPts.push(i, 0.012, 0, i, 0.012, N, 0, 0.012, i, N, 0.012, i); }
+const gridGeo = new THREE.BufferGeometry();
+gridGeo.setAttribute('position', new THREE.Float32BufferAttribute(gridPts, 3));
+const grid = new THREE.LineSegments(gridGeo, new THREE.LineBasicMaterial({ color: 0x6b4a2a, transparent: true, opacity: 0.55 }));
+grid.visible = false; scene.add(grid);
+
+// 置く前のお試し表示
+const ghostCells = [];
+const ghostGeo = new THREE.PlaneGeometry(0.94, 0.94);
+for (let i = 0; i < 3; i++) {
+  const m = new THREE.Mesh(ghostGeo, flat(0x5fb878, 0.6));
+  m.rotation.x = -Math.PI / 2; m.visible = false; scene.add(m); ghostCells.push(m);
+}
+const ringGeo = new THREE.RingGeometry(0.97, 1, 48);
+const discGeo = new THREE.CircleGeometry(1, 48);
+function makeRing(color, opacity) {
+  const m = new THREE.Mesh(ringGeo, flat(color, opacity));
+  m.rotation.x = -Math.PI / 2; return m;
+}
+const ghostRing = makeRing(0xffffff, 0.9); ghostRing.visible = false; scene.add(ghostRing);
+
+// 敵（まとめて描く）
+const dummy = new THREE.Object3D();
+const bodyMesh = new THREE.InstancedMesh(new THREE.SphereGeometry(ER * 1.15, 10, 8), lam(0x5a5470), MAX_E);
+const eyeMesh = new THREE.InstancedMesh(new THREE.SphereGeometry(0.035, 6, 5), new THREE.MeshBasicMaterial({ color: 0xffffff }), MAX_E * 2);
+const arrowMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(0.04, 0.04, 0.3), new THREE.MeshBasicMaterial({ color: 0xfff2b0 }), 300);
+for (const m of [bodyMesh, eyeMesh, arrowMesh]) { m.count = 0; m.frustumCulled = false; scene.add(m); }
+
+// 仮の形（箱など）
+const G = {
+  cyl: new THREE.CylinderGeometry(1, 1, 1, 16),
+  cone: new THREE.ConeGeometry(1, 1, 16),
+  box: new THREE.BoxGeometry(1, 1, 1),
+  sph: new THREE.SphereGeometry(1, 16, 10),
+};
+const BLOCK_COLORS = [0xe8615a, 0xf4b942, 0x5fb878, 0x4f9dde, 0xb07cd8];
+function part(geo, material, sx, sy, sz, y) {
+  const m = new THREE.Mesh(geo, material); m.scale.set(sx, sy, sz); m.position.y = y; return m;
+}
+function buildMesh(it) {
+  const g = new THREE.Group();
+  const [cx, cz] = it.cells[0];
+  if (it.type === 'tower') {
+    g.add(part(G.cyl, lam(0xe8615a), 0.3, 0.55, 0.3, 0.275));
+    g.add(part(G.cyl, lam(0xf4d35e), 0.36, 0.12, 0.36, 0.61));
+    g.add(part(G.cone, lam(0x4f9dde), 0.3, 0.35, 0.3, 0.85));
+    it.ring = makeRing(0xffffff, 0.35); it.ring.position.y = 0.02; it.ring.visible = false; g.add(it.ring);
+    g.position.set(cx + 0.5, 0, cz + 0.5);
+  } else if (it.type === 'block') {
+    const m = lam(BLOCK_COLORS[it.color % BLOCK_COLORS.length]);
+    for (const [x, z] of it.cells) { const b = part(G.box, m, 0.94, 0.5, 0.94, 0.25); b.position.x = x + 0.5; b.position.z = z + 0.5; g.add(b); }
+  } else if (it.type === 'light') {
+    g.add(part(G.cyl, lam(0xf7f3ea), 0.16, 0.12, 0.16, 0.06));
+    g.add(part(G.sph, new THREE.MeshBasicMaterial({ color: 0xfff2a8 }), 0.17, 0.17, 0.17, 0.26));
+    it.disc = new THREE.Mesh(discGeo, flat(0xffe98a, 0.42)); it.disc.rotation.x = -Math.PI / 2; it.disc.position.y = 0.015; g.add(it.disc);
+    g.position.set(cx + 0.5, 0, cz + 0.5);
+  } else if (it.type === 'candy') {
+    it.body = new THREE.Group();
+    it.body.add(part(G.cyl, lam(0xf48fb1), 0.3, 0.18, 0.3, 0.09));
+    it.body.add(part(G.cyl, lam(0xfff3f7), 0.2, 0.06, 0.2, 0.2));
+    g.add(it.body);
+    g.add(part(G.cyl, lam(0xfff3f7), 0.36, 0.03, 0.36, 0.015)); // お皿（食べ尽くしても残る）
+    it.ring = makeRing(0xf48fb1, 0.7); it.ring.position.y = 0.02; g.add(it.ring);
+    g.position.set(cx + 0.5, 0, cz + 0.5);
+  }
+  it.mesh = g; scene.add(g); refreshItemLook(it);
+}
+function refreshItemLook(it) {
+  if (it.type === 'tower') it.ring.scale.setScalar(P.range);
+  if (it.type === 'light') it.disc.scale.setScalar(P.lightR);
+  if (it.type === 'candy') {
+    it.ring.scale.setScalar(P.candyR);
+    const k = Math.max(0, it.hp / P.candyHp);
+    it.body.scale.setScalar(0.45 + 0.55 * Math.min(1, k));
+    it.body.visible = it.hp > 0; it.ring.visible = it.hp > 0;
+    it.mesh.visible = isActive(it);
+  } else it.mesh.visible = isActive(it);
+}
+const isActive = (it) => it.mode === null || it.mode === mode;
+const activeItems = () => items.filter(isActive);
+const cx0 = (it) => it.cells[0][0] + 0.5, cz0 = (it) => it.cells[0][1] + 0.5;
+
+// ---------- 道探し（細かい目の上で、枕までの遠さを全部の点に書いておく） ----------
+const nodeX = (i) => (i + 0.5) / RES, nodeZ = (j) => Z0 + (j + 0.5) / RES;
+function blockedNodes(extraCells) {
+  const b = new Uint8Array(GW * GH);
+  const mark = (cx, cz) => {
+    for (let j = 0; j < RES; j++) for (let i = 0; i < RES; i++) b[((cz - Z0) * RES + j) * GW + cx * RES + i] = 1;
+  };
+  if (mode === 0) for (const it of items) if (it.type === 'block' && it.mode === 0) for (const [x, z] of it.cells) mark(x, z);
+  if (extraCells) for (const [x, z] of extraCells) mark(x, z);
+  return b;
+}
+function isGoal(i, j) { return nodeZ(j) > 8.6 && Math.abs(nodeX(i) - PILLOW.x) < PILLOW.hw; }
+const NB = [[1, 0, 1], [-1, 0, 1], [0, 1, 1], [0, -1, 1], [1, 1, 1.4142], [1, -1, 1.4142], [-1, 1, 1.4142], [-1, -1, 1.4142]];
+function canStep(b, i, j, di, dj) {
+  const ni = i + di, nj = j + dj;
+  if (ni < 0 || nj < 0 || ni >= GW || nj >= GH || b[nj * GW + ni]) return false;
+  if (di && dj && (b[j * GW + ni] || b[nj * GW + i])) return false; // 角をすり抜けない
+  return true;
+}
+function dijkstra(b, cost) {
+  const d = new Float64Array(GW * GH).fill(Infinity);
+  const heap = []; // [dist, idx] の小さい順
+  const push = (v, k) => { heap.push([v, k]); let c = heap.length - 1; while (c > 0) { const p = (c - 1) >> 1; if (heap[p][0] <= heap[c][0]) break; [heap[p], heap[c]] = [heap[c], heap[p]]; c = p; } };
+  const pop = () => { const top = heap[0], last = heap.pop(); if (heap.length) { heap[0] = last; let p = 0; for (;;) { let l = p * 2 + 1, r = l + 1, m = p; if (l < heap.length && heap[l][0] < heap[m][0]) m = l; if (r < heap.length && heap[r][0] < heap[m][0]) m = r; if (m === p) break; [heap[p], heap[m]] = [heap[m], heap[p]]; p = m; } } return top; };
+  for (let j = 0; j < GH; j++) for (let i = 0; i < GW; i++) if (isGoal(i, j) && !b[j * GW + i]) { d[j * GW + i] = 0; push(0, j * GW + i); }
+  while (heap.length) {
+    const [v, k] = pop(); if (v !== d[k]) continue;
+    const i = k % GW, j = (k / GW) | 0;
+    for (const [di, dj, len] of NB) {
+      if (!canStep(b, i, j, di, dj)) continue;
+      const nk = (j + dj) * GW + i + di;
+      const nv = v + len * (cost[nk] + cost[k]) * 0.5;
+      if (nv < d[nk]) { d[nk] = nv; push(nv, nk); }
+    }
+  }
+  return d;
+}
+function pathStillOpen(extraCells) {
+  const b = blockedNodes(extraCells);
+  const d = dijkstra(b, new Float32Array(GW * GH).fill(1));
+  for (let k = 0; k < d.length; k++) if (!b[k] && d[k] === Infinity) return false;
+  return true;
+}
+// なめらかな乱れ（敵ごとに通りたい所が少し違う）
+function wobble(x, z, s) {
+  return Math.sin(x * 1.7 + s * 2.1) * Math.cos(z * 1.3 + s * 3.7) + Math.sin((x + z) * 0.9 + s * 5.3) * 0.6;
+}
+function rebuildFields() {
+  const b = blockedNodes();
+  solid.fill(0);
+  if (mode === 0) for (const it of items) if (it.type === 'block' && it.mode === 0) for (const [x, z] of it.cells) solid[z * N + x] = 1;
+  const lights = mode === 1 ? items.filter((it) => it.type === 'light') : [];
+  fields = [];
+  for (let f = 0; f < FIELDS; f++) {
+    const cost = new Float32Array(GW * GH);
+    for (let j = 0; j < GH; j++) for (let i = 0; i < GW; i++) {
+      const x = nodeX(i), z = nodeZ(j);
+      let c = 1 + 0.35 * (wobble(x, z, f + 1) * 0.5 + 0.8);
+      // 壁ぎわは少し歩きにくい（べったり張り付かない）
+      let near = 0;
+      for (const [di, dj] of NB) { const ni = i + di, nj = j + dj; if (ni >= 0 && nj >= 0 && ni < GW && nj < GH && b[nj * GW + ni]) near = 1; }
+      c += near * 0.6;
+      for (const L of lights) {
+        const dd = Math.hypot(x - cx0(L), z - cz0(L));
+        if (dd < P.lightR) c += P.lightHate;
+      }
+      cost[j * GW + i] = c;
+    }
+    fields.push(dijkstra(b, cost));
+  }
+}
+
+// ---------- 置く・消す ----------
+function cellsFor(t, cx, cz) {
+  if (!SHAPES[t]) return [[cx, cz]];
+  return SHAPES[t].map(([x, z]) => {
+    for (let r = 0; r < rot; r++) [x, z] = [-z, x];
+    return [cx + x, cz + z];
+  });
+}
+function itemAt(cx, cz, onlyActive) {
+  return items.find((it) => (!onlyActive || isActive(it)) && it.cells.some(([x, z]) => x === cx && z === cz));
+}
+function canPlace(t, cx, cz) {
+  const cells = cellsFor(t, cx, cz);
+  for (const [x, z] of cells) {
+    if (x < 0 || z < 0 || x >= N || z >= N) return { ok: false, cells, why: '机の外には置けません' };
+    if (itemAt(x, z, true)) return { ok: false, cells, why: 'そこにはもう置いてあります' };
+  }
+  if (SHAPES[t] && !pathStillOpen(cells)) return { ok: false, cells, why: '道を完全にはふさげません' };
+  return { ok: true, cells };
+}
+function place(t, cx, cz) {
+  const c = canPlace(t, cx, cz);
+  if (!c.ok) { toast(c.why); return; }
+  // 弓矢は全方式共通なので、ほかの方式で同じマスに置いてあった物はどかす
+  if (t === 'tower') for (const o of items.filter((o) => !isActive(o) && o.cells.some(([x, z]) => x === cx && z === cz))) { scene.remove(o.mesh); items = items.filter((x) => x !== o); }
+  const it = { cells: c.cells };
+  if (t === 'tower') Object.assign(it, { type: 'tower', mode: null, cool: 0 });
+  else if (t === 'light') Object.assign(it, { type: 'light', mode: 1 });
+  else if (t === 'candy') Object.assign(it, { type: 'candy', mode: 2, hp: P.candyHp });
+  else Object.assign(it, { type: 'block', mode: 0, color: nextColor++ });
+  items.push(it); buildMesh(it); rebuildFields();
+}
+function removeItem(it) {
+  scene.remove(it.mesh); items = items.filter((x) => x !== it); rebuildFields();
+}
+
+// ---------- 敵 ----------
+function spawnEnemy() {
+  if (enemies.length >= MAX_E) return;
+  const a = Math.random() * 6.28;
+  enemies.push({
+    x: 0.4 + Math.random() * (N - 0.8), z: Z0 + 0.2 + Math.random() * 0.5, vx: 0, vz: 0.5,
+    hp: P.hp, incoming: 0, f: (Math.random() * FIELDS) | 0, ph: a, sp: 0.8 + Math.random() * 0.4, dying: 0, eat: null,
+  });
+}
+function fieldDir(e) {
+  const d = fields[e.f];
+  let i = Math.min(GW - 1, Math.max(0, Math.floor(e.x * RES)));
+  let j = Math.min(GH - 1, Math.max(0, Math.floor((e.z - Z0) * RES)));
+  const b = null;
+  let best = d[j * GW + i], bi = 0, bj = 0;
+  for (const [di, dj] of NB) {
+    const ni = i + di, nj = j + dj;
+    if (ni < 0 || nj < 0 || ni >= GW || nj >= GH) continue;
+    const v = d[nj * GW + ni];
+    if (di && dj && (d[j * GW + ni] === Infinity || d[nj * GW + i] === Infinity)) continue;
+    if (v < best) { best = v; bi = di; bj = dj; }
+  }
+  if (!bi && !bj) return [0, 1];
+  // 2つ先も見て、向きをなめらかにする
+  let ti = i + bi, tj = j + bj;
+  let best2 = best, ci = ti, cj = tj;
+  for (const [di, dj] of NB) {
+    const ni = ti + di, nj = tj + dj;
+    if (ni < 0 || nj < 0 || ni >= GW || nj >= GH) continue;
+    if (di && dj && (d[tj * GW + ni] === Infinity || d[nj * GW + ti] === Infinity)) continue;
+    const v = d[nj * GW + ni]; if (v < best2) { best2 = v; ci = ni; cj = nj; }
+  }
+  const tx = (nodeX(ti) + nodeX(ci)) / 2 - e.x, tz = (nodeZ(tj) + nodeZ(cj)) / 2 - e.z;
+  const l = Math.hypot(tx, tz) || 1;
+  return [tx / l, tz / l];
+}
+function stepEnemies(dt) {
+  const act = activeItems();
+  const candies = mode === 2 ? act.filter((it) => it.type === 'candy' && it.hp > 0) : [];
+  const posts = act.filter((it) => it.type !== 'block' && it.type !== 'candy');
+  for (const e of enemies) {
+    if (e.dying) { e.dying += dt; continue; }
+    // 目標を決める：近くにお菓子があればそっちへ
+    let cand = null, cd = Infinity;
+    for (const c of candies) { const dd = Math.hypot(c.cells[0][0] + 0.5 - e.x, c.cells[0][1] + 0.5 - e.z); if (dd < P.candyR && dd < cd) { cd = dd; cand = c; } }
+    let dx, dz, sp = P.speed * e.sp;
+    e.eat = null;
+    if (cand) {
+      dx = (cx0(cand) - e.x) / (cd || 1); dz = (cz0(cand) - e.z) / (cd || 1);
+      if (cd < 0.75) { e.eat = cand; cand.hp -= dt; sp *= cd < 0.4 ? 0 : 0.3; }
+    } else {
+      [dx, dz] = fieldDir(e);
+      const w = Math.sin(clock * 1.3 * e.sp + e.ph) * 0.5; // ふらふら
+      const cs = Math.cos(w), sn = Math.sin(w);
+      [dx, dz] = [dx * cs - dz * sn, dx * sn + dz * cs];
+    }
+    const k = 1 - Math.exp(-dt * 5);
+    e.vx += (dx * sp - e.vx) * k; e.vz += (dz * sp - e.vz) * k;
+    e.x += e.vx * dt; e.z += e.vz * dt;
+  }
+  // 押し合い（重ならない）
+  const n = enemies.length, D = ER * 2;
+  for (let a = 0; a < n; a++) {
+    const A = enemies[a]; if (A.dying) continue;
+    for (let b2 = a + 1; b2 < n; b2++) {
+      const B = enemies[b2]; if (B.dying) continue;
+      const dx = B.x - A.x; if (dx > D || dx < -D) continue;
+      const dz = B.z - A.z; if (dz > D || dz < -D) continue;
+      const dd = dx * dx + dz * dz;
+      if (dd < D * D && dd > 1e-8) { const l = Math.sqrt(dd), p = (D - l) * 0.5 / l; A.x -= dx * p; A.z -= dz * p; B.x += dx * p; B.z += dz * p; }
+      else if (dd <= 1e-8) { A.x += 0.01; }
+    }
+  }
+  for (const e of enemies) {
+    if (e.dying) continue;
+    // 置いた物にめり込まない
+    for (const it of posts) {
+      const r = (it.type === 'light' ? 0.18 : 0.32) + ER;
+      const dx = e.x - cx0(it), dz = e.z - cz0(it), dd = Math.hypot(dx, dz);
+      if (dd < r && dd > 1e-6) { e.x += dx / dd * (r - dd); e.z += dz / dd * (r - dd); }
+    }
+    if (mode === 0) {
+      const cx = Math.floor(e.x), cz = Math.floor(e.z);
+      for (let z = cz - 1; z <= cz + 1; z++) for (let x = cx - 1; x <= cx + 1; x++) {
+        if (x < 0 || z < 0 || x >= N || z >= N || !solid[z * N + x]) continue;
+        const px = Math.max(x, Math.min(e.x, x + 1)), pz = Math.max(z, Math.min(e.z, z + 1));
+        let dx = e.x - px, dz = e.z - pz; const dd = Math.hypot(dx, dz);
+        if (dd > 1e-6) { if (dd < ER) { e.x += dx / dd * (ER - dd); e.z += dz / dd * (ER - dd); } }
+        else { // 積み木の中に入ってしまったら、いちばん近い面から出す
+          const l = e.x - x, r = x + 1 - e.x, t = e.z - z, bt = z + 1 - e.z, m = Math.min(l, r, t, bt);
+          if (m === l) e.x = x - ER; else if (m === r) e.x = x + 1 + ER; else if (m === t) e.z = z - ER; else e.z = z + 1 + ER;
+        }
+      }
+    }
+    e.x = Math.max(ER, Math.min(N - ER, e.x)); e.z = Math.max(Z0 + ER, Math.min(Z1 - ER, e.z));
+    if (e.z > 8.55 && Math.abs(e.x - PILLOW.x) < PILLOW.hw + 0.1) { e.gone = true; reached++; }
+  }
+  for (const c of candies) if (c.hp <= 0) { c.hp = 0; }
+  for (const it of items) if (it.type === 'candy') refreshItemLook(it);
+  enemies = enemies.filter((e) => !e.gone && e.dying < 0.25);
+}
+
+// ---------- 弓矢 ----------
+function stepTowers(dt) {
+  for (const t of items) {
+    if (t.type !== 'tower') continue;
+    t.cool -= dt; if (t.cool > 0) continue;
+    const tx = cx0(t), tz = cz0(t);
+    let best = null, bz = -Infinity;
+    for (const e of enemies) {
+      if (e.dying || e.incoming >= e.hp) continue;
+      if (Math.hypot(e.x - tx, e.z - tz) > P.range) continue;
+      const score = e.z - Math.abs(e.x - PILLOW.x) * 0.3; // 枕に近いものから
+      if (score > bz) { bz = score; best = e; }
+    }
+    if (best && arrows.length < 300) {
+      best.incoming++; t.cool = 1 / P.fire;
+      arrows.push({ x: tx, y: 0.9, z: tz, e: best });
+    } else t.cool = 0;
+  }
+  for (const a of arrows) {
+    const e = a.e;
+    if (e.dying || e.gone) { a.done = true; continue; }
+    const dx = e.x - a.x, dy = 0.15 - a.y, dz = e.z - a.z, l = Math.hypot(dx, dy, dz), s = 9 * dt;
+    if (l <= s + 0.05) {
+      a.done = true; e.hp--; e.incoming--;
+      if (e.hp <= 0) { e.dying = 0.001; killed++; }
+    } else { a.x += dx / l * s; a.y += dy / l * s; a.z += dz / l * s; a.dx = dx; a.dy = dy; a.dz = dz; }
+  }
+  arrows = arrows.filter((a) => !a.done);
+}
+
+// ---------- 1コマ進める ----------
+function step(dt) {
+  clock += dt;
+  if (toSpawn > 0) {
+    spawnAcc += dt * P.rate;
+    while (spawnAcc >= 1 && toSpawn > 0) { spawnAcc--; toSpawn--; spawnEnemy(); }
+  }
+  stepEnemies(dt); stepTowers(dt);
+  if (running && toSpawn === 0 && enemies.length === 0) {
+    running = false; updateButtons();
+    toast(`おわり：たおした ${killed} ／ 枕に届いた ${reached}`, 4000);
+  }
+}
+function draw() {
+  let n = 0, m = 0;
+  for (const e of enemies) {
+    const s = e.dying ? Math.max(0, 1 - e.dying / 0.25) : 1;
+    const hop = Math.abs(Math.sin(clock * 9 * e.sp + e.ph)) * 0.05;
+    dummy.position.set(e.x, ER * 0.9 + hop, e.z); dummy.scale.set(s, s * 0.85, s); dummy.rotation.set(0, 0, 0); dummy.updateMatrix();
+    bodyMesh.setMatrixAt(n++, dummy.matrix);
+    const l = Math.hypot(e.vx, e.vz) || 1, fx = e.vx / l, fz = e.vz / l;
+    for (const side of [-1, 1]) {
+      dummy.position.set(e.x + fx * ER * 0.85 - fz * side * 0.06, ER * 1.25 + hop, e.z + fz * ER * 0.85 + fx * side * 0.06);
+      dummy.scale.setScalar(s); dummy.updateMatrix(); eyeMesh.setMatrixAt(m++, dummy.matrix);
+    }
+  }
+  bodyMesh.count = n; eyeMesh.count = m; bodyMesh.instanceMatrix.needsUpdate = true; eyeMesh.instanceMatrix.needsUpdate = true;
+  let k = 0;
+  for (const a of arrows) {
+    dummy.position.set(a.x, a.y, a.z); dummy.scale.setScalar(1);
+    dummy.lookAt(a.x + (a.dx || 0), a.y + (a.dy || -1), a.z + (a.dz || 0)); dummy.updateMatrix();
+    arrowMesh.setMatrixAt(k++, dummy.matrix);
+  }
+  arrowMesh.count = k; arrowMesh.instanceMatrix.needsUpdate = true;
+  statsEl.textContent = `たおした ${killed}　枕に届いた ${reached}\nのこり ${enemies.filter((e) => !e.dying).length + toSpawn}`;
+  renderer.render(scene, camera);
+}
+let last = performance.now();
+function frame(now) {
+  let dt = Math.min(0.1, (now - last) / 1000) * timeScale; last = now;
+  while (dt > 1e-5) { const h = Math.min(dt, 1 / 40); step(h); dt -= h; }
+  draw(); requestAnimationFrame(frame);
+}
+
+// ---------- 画面合わせ ----------
+function fitCamera() {
+  const st = document.getElementById('stage');
+  const w = st.clientWidth, h = st.clientHeight; if (!w || !h) return;
+  renderer.setSize(w, h, false); camera.aspect = w / h;
+  const target = new THREE.Vector3(N / 2, 0, (Z0 + Z1) / 2 + 0.1);
+  const dir = new THREE.Vector3(0, 1, 0.62).normalize();
+  const pts = [];
+  for (const x of [-0.5, N + 0.5]) for (const z of [Z0 - 0.3, Z1 + 0.3]) for (const y of [0, 1]) pts.push(new THREE.Vector3(x, y, z));
+  for (let d = 8; d < 80; d += 0.5) {
+    camera.position.copy(target).addScaledVector(dir, d); camera.lookAt(target);
+    camera.updateProjectionMatrix(); camera.updateMatrixWorld();
+    if (pts.every((p) => { const q = p.clone().project(camera); return Math.abs(q.x) < 0.98 && Math.abs(q.y) < 0.98; })) break;
+  }
+}
+new ResizeObserver(fitCamera).observe(document.getElementById('stage'));
+
+// ---------- さわる操作 ----------
+const ray = new THREE.Raycaster(), ground = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+function cellFromEvent(ev) {
+  const r = canvas.getBoundingClientRect();
+  const v = new THREE.Vector2(((ev.clientX - r.left) / r.width) * 2 - 1, -((ev.clientY - r.top) / r.height) * 2 + 1);
+  ray.setFromCamera(v, camera);
+  const p = new THREE.Vector3(); if (!ray.ray.intersectPlane(ground, p)) return null;
+  return [Math.floor(p.x), Math.floor(p.z)];
+}
+let pointerDown = false, hoverCell = null;
+function showGhost(cell) {
+  hoverCell = cell;
+  for (const g of ghostCells) g.visible = false; ghostRing.visible = false;
+  const show = !!cell && cell[0] >= -1 && cell[1] >= -1 && cell[0] <= N && cell[1] <= N;
+  grid.visible = show;
+  for (const it of items) if (it.type === 'tower') it.ring.visible = show && tool === 'tower';
+  if (!show) return;
+  if (tool === 'erase') {
+    const it = itemAt(cell[0], cell[1], true);
+    (it ? it.cells : [cell]).forEach(([x, z], i) => { const g = ghostCells[i]; g.visible = true; g.position.set(x + 0.5, 0.52, z + 0.5); g.material.color.set(it ? 0xff5a4a : 0x999999); });
+    return;
+  }
+  const c = canPlace(tool, cell[0], cell[1]);
+  c.cells.forEach(([x, z], i) => { const g = ghostCells[i]; g.visible = true; g.position.set(x + 0.5, 0.03, z + 0.5); g.material.color.set(c.ok ? 0x5fb878 : 0xff5a4a); });
+  const R = tool === 'tower' ? P.range : tool === 'light' ? P.lightR : tool === 'candy' ? P.candyR : 0;
+  if (R) { ghostRing.visible = true; ghostRing.scale.setScalar(R); ghostRing.position.set(cell[0] + 0.5, 0.03, cell[1] + 0.5); }
+}
+canvas.addEventListener('pointerdown', (ev) => { pointerDown = true; canvas.setPointerCapture(ev.pointerId); showGhost(cellFromEvent(ev)); });
+canvas.addEventListener('pointermove', (ev) => { if (pointerDown || ev.pointerType === 'mouse') showGhost(cellFromEvent(ev)); });
+canvas.addEventListener('pointerup', (ev) => {
+  if (!pointerDown) return; pointerDown = false;
+  const cell = cellFromEvent(ev);
+  if (cell && cell[0] >= 0 && cell[1] >= 0 && cell[0] < N && cell[1] < N) {
+    if (tool === 'erase') { const it = itemAt(cell[0], cell[1], true); if (it) removeItem(it); }
+    else place(tool, cell[0], cell[1]);
+  }
+  showGhost(ev.pointerType === 'mouse' ? cell : null);
+});
+canvas.addEventListener('pointercancel', () => { pointerDown = false; showGhost(null); });
+canvas.addEventListener('pointerleave', () => { if (!pointerDown) showGhost(null); });
+
+// ---------- ボタン類 ----------
+const statsEl = document.getElementById('stats'), toastEl = document.getElementById('toast');
+let toastTimer = 0;
+function toast(msg, ms = 1800) { toastEl.textContent = msg; toastEl.classList.add('show'); clearTimeout(toastTimer); toastTimer = setTimeout(() => toastEl.classList.remove('show'), ms); }
+const toolsEl = document.getElementById('tools'), hintEl = document.getElementById('hint');
+function updateButtons() {
+  document.querySelectorAll('#modes button').forEach((b) => b.classList.toggle('on', +b.dataset.mode === mode));
+  toolsEl.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b.dataset.tool === tool));
+  document.getElementById('start').textContent = running ? '■ とめる' : '▶ スタート';
+  document.getElementById('speed').textContent = `速さ ×${timeScale}`;
+}
+function setMode(m) {
+  mode = m; hintEl.textContent = MODES[m].hint;
+  toolsEl.innerHTML = '';
+  for (const [id, label] of TOOLSETS[m]) {
+    const b = document.createElement('button'); b.textContent = label; b.dataset.tool = id;
+    b.onclick = () => { if (id === 'rot') { rot = (rot + 1) % 4; toast('積み木の向きを変えました'); } else tool = id; updateButtons(); };
+    toolsEl.appendChild(b);
+  }
+  if (!TOOLSETS[m].some(([id]) => id === tool)) tool = 'tower';
+  for (const it of items) { if (it.type === 'candy') it.hp = P.candyHp; refreshItemLook(it); }
+  rebuildFields(); updateButtons();
+}
+document.querySelectorAll('#modes button').forEach((b) => (b.onclick = () => setMode(+b.dataset.mode)));
+document.getElementById('start').onclick = () => {
+  if (running) { running = false; toSpawn = 0; enemies = []; arrows = []; }
+  else {
+    running = true; killed = 0; reached = 0; toSpawn = waveTotal = P.count; spawnAcc = 0; enemies = []; arrows = [];
+    for (const it of items) if (it.type === 'candy') { it.hp = P.candyHp; refreshItemLook(it); }
+  }
+  updateButtons();
+};
+document.getElementById('speed').onclick = () => { timeScale = timeScale % 3 + 1; updateButtons(); };
+document.getElementById('clear').onclick = () => {
+  const mine = items.filter((it) => it.mode === mode);
+  const victims = mine.length ? mine : items.filter((it) => it.mode === null);
+  if (!victims.length) return;
+  for (const it of victims) scene.remove(it.mesh);
+  items = items.filter((it) => !victims.includes(it)); rebuildFields();
+  toast(mine.length ? `${MODES[mode].name}を片づけました（もう一度押すと弓矢も）` : '弓矢を片づけました', 2500);
+};
+const slidersEl = document.getElementById('sliders');
+function buildSliders() {
+  slidersEl.innerHTML = '';
+  for (const [key, label, min, max, stepv] of SLIDERS) {
+    const row = document.createElement('label'); row.className = 'slider';
+    const name = document.createElement('span'); name.textContent = label;
+    const inp = document.createElement('input'); Object.assign(inp, { type: 'range', min, max, step: stepv, value: P[key] });
+    const out = document.createElement('output'); out.textContent = P[key];
+    inp.oninput = () => {
+      P[key] = +inp.value; out.textContent = P[key];
+      if (key === 'candyHp') for (const it of items) if (it.type === 'candy' && !running) it.hp = P.candyHp;
+      for (const it of items) refreshItemLook(it);
+      if (key === 'lightR' || key === 'lightHate') rebuildFields();
+    };
+    row.append(name, inp, out); slidersEl.appendChild(row);
+  }
+}
+document.getElementById('reset').onclick = () => { for (const s of SLIDERS) P[s[0]] = s[5]; buildSliders(); for (const it of items) refreshItemLook(it); rebuildFields(); };
+
+// ---------- はじめの並び（すぐ見比べられるように少し置いておく） ----------
+function preset() {
+  const put = (t, x, z, r = 0, m = 0) => { const pm = mode, pr = rot; mode = m; rot = r; place(t, x, z); mode = pm; rot = pr; };
+  put('tower', 2, 3); put('tower', 5, 3); put('tower', 3, 6); put('tower', 4, 6);
+  put('b3', 1, 2, 0, 0); put('b3', 6, 2, 0, 0); put('b3', 4, 4, 0, 0); put('bL', 1, 5, 0, 0); put('bL', 6, 5, 1, 0);
+  put('light', 1, 4, 0, 1); put('light', 6, 4, 0, 1); put('light', 3, 1, 0, 1); put('light', 4, 1, 0, 1);
+  put('candy', 3, 4, 0, 2); put('candy', 6, 6, 0, 2);
+}
+buildSliders(); preset(); setMode(0); fitCamera(); requestAnimationFrame(frame);
+window.__tb = { P, get items() { return items; }, get enemies() { return enemies; }, get stats() { return { killed, reached, running, toSpawn }; }, place, setMode };
