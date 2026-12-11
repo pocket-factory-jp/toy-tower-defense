@@ -34,6 +34,7 @@ const TOOLSETS = [
   [['tower', '🏹 弓矢'], ['candy', '🍬 お菓子'], ['erase', '🗑 けす']],
 ];
 const SLIDERS = [
+  ['tilt', '視点の傾き(度)', 0, 45, 1, 30],
   ['count', '敵の数', 10, 300, 10, 140],
   ['rate', '湧く勢い(匹/秒)', 2, 40, 1, 10],
   ['spawnW', '湧き口の広さ', 1, 8, 0.5, 6],
@@ -523,25 +524,43 @@ function draw() {
 }
 let last = performance.now();
 function frame(now) {
-  let dt = Math.min(0.1, (now - last) / 1000) * timeScale; last = now;
+  const real = Math.min(0.1, (now - last) / 1000); stepView(real);
+  let dt = real * timeScale; last = now;
   while (dt > 1e-5) { const h = Math.min(dt, 1 / 40); step(h); dt -= h; }
   draw(); requestAnimationFrame(frame);
 }
 
 // ---------- 画面合わせ ----------
+// 視点：角度（つまみ）・90度回転・ズーム・移動。触らなくても盤面全体が収まるのが基本
+const view = { yaw: 0, yawTo: 0, zoom: 1, panX: 0, panZ: 0 };
+const fitPts = [];
+for (const x of [-0.5, N + 0.5]) for (const z of [Z0 - 0.3, Z1 + 0.3]) for (const y of [0, 1]) fitPts.push(new THREE.Vector3(x, y, z));
+const camCenter = new THREE.Vector3(N / 2, 0, (Z0 + Z1) / 2 + 0.1);
 function fitCamera() {
   const st = document.getElementById('stage');
   const w = st.clientWidth, h = st.clientHeight; if (!w || !h) return;
   renderer.setSize(w, h, false); camera.aspect = w / h;
-  const target = new THREE.Vector3(N / 2, 0, (Z0 + Z1) / 2 + 0.1);
-  const dir = new THREE.Vector3(0, 1, 0.62).normalize();
-  const pts = [];
-  for (const x of [-0.5, N + 0.5]) for (const z of [Z0 - 0.3, Z1 + 0.3]) for (const y of [0, 1]) pts.push(new THREE.Vector3(x, y, z));
-  for (let d = 8; d < 80; d += 0.5) {
-    camera.position.copy(target).addScaledVector(dir, d); camera.lookAt(target);
+  const t = P.tilt * Math.PI / 180, sy = Math.sin(view.yaw), cy = Math.cos(view.yaw);
+  const dir = new THREE.Vector3(Math.sin(t) * sy, Math.cos(t), Math.sin(t) * cy);
+  camera.up.set(-sy, 0, -cy); // 真上から見ても向きが決まるように
+  let d = 8;
+  for (; d < 90; d += 0.5) { // 全体が収まる距離を探す
+    camera.position.copy(camCenter).addScaledVector(dir, d); camera.lookAt(camCenter);
     camera.updateProjectionMatrix(); camera.updateMatrixWorld();
-    if (pts.every((p) => { const q = p.clone().project(camera); return Math.abs(q.x) < 0.98 && Math.abs(q.y) < 0.98; })) break;
+    if (fitPts.every((p) => { const q = p.clone().project(camera); return Math.abs(q.x) < 0.98 && Math.abs(q.y) < 0.98; })) break;
   }
+  view.zoom = Math.max(1, Math.min(4, view.zoom));
+  const lim = view.zoom > 1.01 ? 1 : 0; // 全体表示のときは真ん中に固定
+  view.panX = Math.max(-N / 2, Math.min(N / 2, view.panX)) * lim; view.panZ = Math.max(-5, Math.min(5, view.panZ)) * lim;
+  const target = camCenter.clone(); target.x += view.panX; target.z += view.panZ;
+  camera.position.copy(target).addScaledVector(dir, d / view.zoom); camera.lookAt(target);
+  camera.updateProjectionMatrix(); camera.updateMatrixWorld();
+}
+function resetView() { view.yaw = view.yawTo = 0; view.zoom = 1; view.panX = view.panZ = 0; fitCamera(); }
+function stepView(realDt) { // 回転はすっと動かす
+  if (view.yaw === view.yawTo) return;
+  const d = view.yawTo - view.yaw, s = realDt * 7;
+  view.yaw = Math.abs(d) <= s ? view.yawTo : view.yaw + Math.sign(d) * s; fitCamera();
 }
 new ResizeObserver(fitCamera).observe(document.getElementById('stage'));
 
@@ -572,9 +591,41 @@ function showGhost(cell) {
   const R = tool === 'tower' ? P.range : tool === 'light' ? P.lightR : tool === 'candy' ? P.candyR : 0;
   if (R) { ghostRing.visible = true; ghostRing.scale.setScalar(R); ghostRing.position.set(cell[0] + 0.5, 0.03, cell[1] + 0.5); }
 }
-canvas.addEventListener('pointerdown', (ev) => { pointerDown = true; canvas.setPointerCapture(ev.pointerId); showGhost(cellFromEvent(ev)); });
-canvas.addEventListener('pointermove', (ev) => { if (pointerDown || ev.pointerType === 'mouse') showGhost(cellFromEvent(ev)); });
+function groundAt(cx, cy) {
+  const r = canvas.getBoundingClientRect();
+  ray.setFromCamera(new THREE.Vector2(((cx - r.left) / r.width) * 2 - 1, -((cy - r.top) / r.height) * 2 + 1), camera);
+  const p = new THREE.Vector3(); return ray.ray.intersectPlane(ground, p) ? p : null;
+}
+// 画面の(cx,cy)の下に、地面の点gが来るように視点をずらす（地面をつかんで動かす感じ）
+function panSoThat(g, cx, cy) { const now = groundAt(cx, cy); if (!g || !now) return; view.panX += g.x - now.x; view.panZ += g.z - now.z; fitCamera(); }
+function zoomAt(factor, cx, cy) { const g = groundAt(cx, cy); view.zoom *= factor; fitCamera(); panSoThat(g, cx, cy); }
+const touches = new Map(); // 指やマウスの現在位置
+let camDrag = null;         // 視点操作中（置く操作はしない）
+const mid = () => { const [a, b] = [...touches.values()]; return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, d: Math.hypot(a.x - b.x, a.y - b.y) || 1 }; };
+canvas.addEventListener('contextmenu', (ev) => ev.preventDefault());
+canvas.addEventListener('pointerdown', (ev) => {
+  canvas.setPointerCapture(ev.pointerId); touches.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+  if (ev.pointerType === 'mouse' && ev.button !== 0) { // 右・中ボタンのドラッグで移動
+    pointerDown = false; camDrag = { g: groundAt(ev.clientX, ev.clientY) }; showGhost(null); ev.preventDefault(); return;
+  }
+  if (touches.size === 2) { // 指2本でズームと移動
+    pointerDown = false; showGhost(null); const m = mid(); camDrag = { g: groundAt(m.x, m.y), d: m.d }; return;
+  }
+  if (camDrag) return;
+  pointerDown = true; showGhost(cellFromEvent(ev));
+});
+canvas.addEventListener('pointermove', (ev) => {
+  if (touches.has(ev.pointerId)) touches.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+  if (camDrag) {
+    if (touches.size >= 2) { const m = mid(); view.zoom *= m.d / camDrag.d; camDrag.d = m.d; fitCamera(); panSoThat(camDrag.g, m.x, m.y); }
+    else if (touches.size === 1 && ev.pointerType === 'mouse') panSoThat(camDrag.g, ev.clientX, ev.clientY);
+    return;
+  }
+  if (pointerDown || ev.pointerType === 'mouse') showGhost(cellFromEvent(ev));
+});
 canvas.addEventListener('pointerup', (ev) => {
+  touches.delete(ev.pointerId);
+  if (camDrag) { if (touches.size === 0) camDrag = null; return; }
   if (!pointerDown) return; pointerDown = false;
   const cell = cellFromEvent(ev);
   if (cell && cell[0] >= 0 && cell[1] >= 0 && cell[0] < N && cell[1] < N) {
@@ -583,8 +634,14 @@ canvas.addEventListener('pointerup', (ev) => {
   }
   showGhost(ev.pointerType === 'mouse' ? cell : null);
 });
-canvas.addEventListener('pointercancel', () => { pointerDown = false; showGhost(null); });
+canvas.addEventListener('pointercancel', (ev) => { touches.delete(ev.pointerId); if (touches.size === 0) camDrag = null; pointerDown = false; showGhost(null); });
 canvas.addEventListener('pointerleave', () => { if (!pointerDown) showGhost(null); });
+canvas.addEventListener('wheel', (ev) => { ev.preventDefault(); zoomAt(Math.exp(-ev.deltaY * 0.0015), ev.clientX, ev.clientY); }, { passive: false });
+document.getElementById('rotL').onclick = () => { view.yawTo -= Math.PI / 2; };
+document.getElementById('rotR').onclick = () => { view.yawTo += Math.PI / 2; };
+document.getElementById('zoomIn').onclick = () => { const r = canvas.getBoundingClientRect(); zoomAt(1.3, r.left + r.width / 2, r.top + r.height / 2); };
+document.getElementById('zoomOut').onclick = () => { const r = canvas.getBoundingClientRect(); zoomAt(1 / 1.3, r.left + r.width / 2, r.top + r.height / 2); };
+document.getElementById('viewReset').onclick = resetView;
 
 // ---------- ボタン類 ----------
 const statsEl = document.getElementById('stats'), toastEl = document.getElementById('toast');
@@ -670,13 +727,14 @@ function buildSliders() {
       P[key] = +inp.value; out.textContent = P[key]; saveTune();
       if (key === 'candyHp') for (const it of items) if (it.type === 'candy' && !running) it.hp = P.candyHp;
       for (const it of items) refreshItemLook(it);
+      if (key === 'tilt') fitCamera();
       if (key === 'spawnW') { fixGate(); buildRim(); }
       if (['lightR', 'lightHate', 'spread', 'crowd', 'spawnW'].includes(key)) rebuildFields();
     };
     row.append(name, inp, out); slidersEl.appendChild(row);
   }
 }
-document.getElementById('reset').onclick = () => { for (const s of SLIDERS) P[s[0]] = s[5]; saveTune(); buildSliders(); fixGate(); buildRim(); for (const it of items) refreshItemLook(it); rebuildFields(); };
+document.getElementById('reset').onclick = () => { for (const s of SLIDERS) P[s[0]] = s[5]; saveTune(); buildSliders(); fixGate(); buildRim(); fitCamera(); for (const it of items) refreshItemLook(it); rebuildFields(); };
 
 // ---------- はじめの並び（すぐ見比べられるように少し置いておく） ----------
 function preset() {
@@ -692,4 +750,4 @@ function preset() {
   put('candy', 4, 5, 0, 2); put('candy', 0, 4, 0, 2);
 }
 buildSliders(); buildRim(); preset(); setMode(0); fitCamera(); requestAnimationFrame(frame);
-window.__tb = { P, get items() { return items; }, get enemies() { return enemies; }, get stats() { return { killed, reached, running, toSpawn }; }, place, setMode };
+window.__tb = { P, get items() { return items; }, get enemies() { return enemies; }, view, get stats() { return { killed, reached, running, toSpawn }; }, place, setMode };

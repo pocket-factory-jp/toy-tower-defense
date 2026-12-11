@@ -8,7 +8,7 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #171d33; col
 #stats { position: absolute; left: 8px; top: 8px; font-size: 13px; line-height: 1.5; background: rgba(15,20,40,.6);
   padding: 4px 8px; border-radius: 8px; pointer-events: none; white-space: pre-line; }
 #version { position: absolute; right: 8px; top: 8px; font-size: 12px; opacity: .75; pointer-events: none; }
-#toast { position: absolute; left: 50%; bottom: 10px; transform: translateX(-50%); background: rgba(15,20,40,.85);
+#toast { position: absolute; left: 50%; bottom: 54px; transform: translateX(-50%); background: rgba(15,20,40,.85);
   padding: 6px 12px; border-radius: 999px; font-size: 13px; opacity: 0; transition: opacity .25s; pointer-events: none; white-space: nowrap; }
 #toast.show { opacity: 1; }
 #panel { flex: 0 0 auto; max-height: 58dvh; overflow-y: auto; padding: 8px 8px calc(8px + env(safe-area-inset-bottom));
@@ -31,3 +31,5 @@ details summary { padding: 6px 2px; font-size: 14px; }
 #tools button { flex: 1 1 22%; white-space: nowrap; }
 .row button { white-space: nowrap; }
 #props.on { background: #4f9dde; color: #0d1c2b; font-weight: 400; }
+#cam { position: absolute; right: 6px; bottom: 6px; display: flex; gap: 4px; }
+#cam button { min-height: 36px; min-width: 36px; padding: 4px 8px; font-size: 14px; background: rgba(51,61,102,.85); }
