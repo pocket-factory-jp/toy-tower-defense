@@ -1,0 +1,985 @@
+// 5つの夜：夜の子ども部屋（世界観の見本と同じ部屋・同じ素材）で、盤面を広げながら5夜を守る。
+// 部屋の見た目は sekai/main.js と同じ作り方。遊びのルールは js/main.js（おためし箱 v11）と同じ。
+import * as THREE from '../sekai/vendor/three-gltf.min.js';
+import { GLTFLoader } from '../sekai/vendor/three-gltf.min.js';
+
+const q = new URLSearchParams(location.search);
+const W = 15;                         // 部屋の半分の広さ（マス）
+const WALL_H = 16;
+const F = 0.55;                       // 家具の縮尺。おもちゃ（1マス大）が主役に見えるよう、家具は小さめに置く
+const FOV = 32;
+const START = { x0: -6, z0: -8, x1: 4, z1: 2 };   // 最初の盤面 10×10。奥の辺（z0）はベッドの前で固定
+const LIMIT = { x0: -10, x1: 8, z1: 10 };          // 18×18 まで広がる
+const STEP = 4;
+// 月と窓の光の向きの案（?tsuki=a|b|c）。a＝月は窓の奥側にあり、光は手前（画面の左下）へ流れる
+const TSUKI = { a: { z: 0.5, dir: [1, -2.3, 0.9], flip: false }, b: { z: 3, dir: [1, -2.3, -0.3], flip: true }, c: { z: -1, dir: [1, -1.5, 1.3], flip: false },
+  d: { z: 0.5, dir: [1, -2.3, 0.9], flip: false, noMoon: true } }[['a', 'b', 'c', 'd'].includes(q.get('tsuki')) ? q.get('tsuki') : 'a'];
+const WIN = { z: TSUKI.z, y: 3.9, s: 0.85 };               // 左の壁の窓
+const MOON_DIR = new THREE.Vector3(1, -1.3, 0.25 * Math.sign(TSUKI.dir[2])).normalize(); // 月の光が進む向き（影の向き）
+// 窓の形の光は急な角度で落として、壁ぎわ＝盤面がいちばん広がっても届かない所に置く（盤面の縁を見やすく）
+const PATCH_DIR = new THREE.Vector3(...TSUKI.dir).normalize();
+
+// ---------- 暗さの案 ----------
+const MOODS = {
+  soft: { label: 'やさしい夜', hint: '明るめの月夜。まわりの部屋もよく見えます。', bg: 0x0b1230, hemi: [0xa6baff, 0x2a3360, 1.5], key: [0xc4d4ff, 1.5],
+    moon: [0.75, 0.95, 1.5], dim: 0.6, tint: [0.74, 0.86, 1.15], exposure: 1.18 },
+  moon: { label: '月明かり', hint: '月明かりの青。盤面の外は深い青の影に沈み、窓の形の光が床に落ちます。', bg: 0x070b1c, hemi: [0x9db2ff, 0x232c58, 1.2], key: [0xbfd2ff, 1.3],
+    moon: [0.8, 1.0, 1.6], dim: 0.44, tint: [0.64, 0.8, 1.2], exposure: 1.12 },
+  eerie: { label: '不気味', hint: '盤面の外はほとんど闇で、敵の目だけが光って見えます。盤面の中だけ明るくしています。', bg: 0x04060f, hemi: [0x7f93e8, 0x141a38, 0.75], key: [0xa9c0ff, 0.9],
+    moon: [0.85, 1.05, 1.7], inside: 1.9, dim: 0.24, tint: [0.5, 0.66, 1.2], exposure: 1.1 },
+};
+let mood = MOODS[q.get('mood')] ? q.get('mood') : 'eerie';   // 決定済みの「不気味」が初期値
+
+// ---------- three.js の準備 ----------
+const canvas = document.getElementById('view');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, preserveDrawingBuffer: false });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFShadowMap;
+const scene = new THREE.Scene();
+scene.background = new THREE.Color();
+const camera = new THREE.PerspectiveCamera(FOV, 1, 1, 500);
+
+const hemi = new THREE.HemisphereLight();
+const key = new THREE.DirectionalLight();
+key.castShadow = true;
+key.shadow.mapSize.set(2048, 2048);
+Object.assign(key.shadow.camera, { left: -24, right: 24, top: 24, bottom: -24, near: 1, far: 140 });
+key.shadow.bias = -0.0006; key.shadow.normalBias = 0.05;
+key.position.copy(MOON_DIR).multiplyScalar(-70);
+const shroomLight = new THREE.PointLight(0xff9a5a, 26, 13, 1.7);
+scene.add(hemi, key, key.target, shroomLight);
+
+// ---------- 盤面の内と外を描き分ける（全部の素材に同じ処理を足す） ----------
+// 盤面の外＝まだ開いていない所は暗く沈め、縁にはオーラの光を足す。広げるのは数字を変えるだけ。
+const U = {
+  uMin: { value: new THREE.Vector2(START.x0, START.z0) }, uMax: { value: new THREE.Vector2(START.x1, START.z1) },
+  uDim: { value: 0.4 }, uInside: { value: 1 }, uTint: { value: new THREE.Color() }, uTime: { value: 0 }, uGrid: { value: 1 }, uAuraOn: { value: 1 },
+  uAura: { value: new THREE.Color(0xbfeaff) }, uAura2: { value: new THREE.Color(0x8fb0ff) },
+  uCand: { value: [new THREE.Vector4(), new THREE.Vector4(), new THREE.Vector4()] }, uCandOn: { value: 0 }, uHover: { value: -1 },
+  uSpot: { value: new THREE.Vector4(0, -99, 0, 1) }, uMoonDir: { value: PATCH_DIR }, uMoonCol: { value: new THREE.Color() },
+  uWin: { value: new THREE.Vector4(WIN.z - 4 * WIN.s, WIN.z + 4 * WIN.s, WIN.y, WIN.y + 9 * WIN.s) }, uWallX: { value: -W },
+};
+const SD_GLSL = `
+uniform vec2 uMin, uMax; uniform float uDim, uInside, uTime, uGrid, uAuraOn, uCandOn, uHover, uWallX;
+uniform vec3 uTint, uAura, uAura2, uMoonDir, uMoonCol; uniform vec4 uCand[3], uSpot, uWin;
+float rectSd(vec2 p, vec2 a, vec2 b, float r){ vec2 d=abs(p-(a+b)*0.5)-(b-a)*0.5+r; return length(max(d,0.0))+min(max(d.x,d.y),0.0)-r; }
+float boardSd(vec2 p){ return rectSd(p,uMin,uMax,0.7); }
+vec3 auraCol(vec2 p){ return mix(uAura,uAura2,0.5+0.5*sin((p.x-p.y)*0.45+uTime*0.5)); }
+`;
+function patch(m) {
+  if (!m.isMeshStandardMaterial || m.userData.patched) return m;
+  m.userData.patched = true;
+  m.onBeforeCompile = (s) => {
+    Object.assign(s.uniforms, U);
+    s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vWp;')
+      .replace('#include <project_vertex>', '#include <project_vertex>\nvec4 wp4=vec4(transformed,1.0);\n#ifdef USE_INSTANCING\nwp4=instanceMatrix*wp4;\n#endif\nvWp=(modelMatrix*wp4).xyz;');
+    s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec3 vWp;' + SD_GLSL)
+      .replace('#include <opaque_fragment>', `
+      { float sd=boardSd(vWp.xz); float k=smoothstep(-0.3,1.8,sd); float k0=k;
+        k*=smoothstep(0.4,1.0,distance(vWp,uSpot.xyz)/uSpot.w);            // 眠る子のまわりは暗くしない
+        vec3 lit=(outgoingLight-totalEmissiveRadiance)*mix(uInside,1.0,smoothstep(-0.6,0.6,sd));   // 盤面の中だけ明るく
+        // 窓から差す月の光（窓の形のまま床や物に落ちる）
+        float t=(vWp.x-uWallX)/uMoonDir.x; vec3 qw=vWp-uMoonDir*t;
+        float mn=smoothstep(uWin.x,uWin.x+0.6,qw.z)*smoothstep(uWin.y,uWin.y-0.6,qw.z)*smoothstep(uWin.z,uWin.z+0.6,qw.y)*smoothstep(uWin.w,uWin.w-0.6,qw.y);
+        mn*=smoothstep(0.12,0.5,abs(qw.z-(uWin.x+uWin.y)*0.5))*smoothstep(0.12,0.5,abs(qw.y-mix(uWin.z,uWin.w,0.52)))*step(uWallX+0.4,vWp.x)*mix(0.2,1.0,k0);   // 万一盤面にかかっても中では弱める
+        // 広げる候補の場所
+        float cin=0.0, cedge=0.0;
+        for(int i=0;i<3;i++){ vec4 r=uCand[i]; if(r.z-r.x>0.1){ float s=rectSd(vWp.xz,r.xy,r.zw,0.5); float hv=(abs(uHover-float(i))<0.5)?1.0:0.55;
+          cin=max(cin,(1.0-smoothstep(-0.1,0.3,s))*hv); cedge=max(cedge,exp(-abs(s)*4.0)*hv); } }
+        float l=dot(lit,vec3(0.3,0.6,0.1));
+        vec3 dimmed=mix(vec3(l),lit,0.65)*uTint*uDim;
+        vec3 c=mix(lit,dimmed,k*(1.0-0.6*cin*uCandOn));
+        c+=(lit*1.2+diffuseColor.rgb*0.22)*uMoonCol*mn*mix(1.0,0.85,k);
+        float low=step(vWp.y,0.25);
+        if(uGrid>0.0 && sd<0.0 && low>0.0){ vec2 g=abs(fract(vWp.xz+0.5)-0.5); float ln=1.0-smoothstep(0.0,0.035,min(g.x,g.y)); c=mix(c,c*1.7+0.04,ln*0.5*uGrid); }
+        float fall=exp(-max(vWp.y,0.0)*1.1);
+        float g=exp(-abs(sd)*(sd<0.0?1.5:2.6))*fall;
+        c+=auraCol(vWp.xz)*g*(0.26+0.06*sin(uTime*1.4+(vWp.x+vWp.z)*1.3))*uAuraOn;
+        c+=auraCol(vWp.xz)*(cedge*0.35+cin*0.05)*fall*(0.7+0.3*sin(uTime*3.0))*uCandOn;
+        outgoingLight=c+totalEmissiveRadiance; }
+      #include <opaque_fragment>`);
+  };
+  m.customProgramCacheKey = () => 'board4i';
+  return m;
+}
+const std = (c, o = {}) => patch(new THREE.MeshStandardMaterial({ color: c, roughness: 0.85, ...o }));
+const texLoader = new THREE.TextureLoader();
+function tex(name, repX = 1, repY = 1) {
+  const t = texLoader.load(`../sekai/assets/tex/${name}.jpg`);
+  t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8;
+  t.wrapS = t.wrapT = THREE.MirroredRepeatWrapping; t.repeat.set(repX, repY); // 鏡合わせで並べるので継ぎ目が出ない
+  return t;
+}
+
+// ---------- 部屋の骨組み ----------
+const room = new THREE.Group(); scene.add(room);
+// 四方の壁。カメラの手前に来た壁と、その壁ぎわの背の高い家具は隠す（90度回しても見える）
+const walls = { xn: new THREE.Group(), zn: new THREE.Group(), xp: new THREE.Group(), zp: new THREE.Group() };
+Object.values(walls).forEach((g) => room.add(g));
+const add = (mesh, parent = room, cast = true) => { mesh.castShadow = cast; mesh.receiveShadow = true; parent.add(mesh); return mesh; };
+const boxAt = (w, h, d, x, y, z, m, parent = room, cast = true) => { const b = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), m); b.position.set(x, y, z); return add(b, parent, cast); };
+
+const floorMat = std(0xffffff, { map: tex('floor_wood', 2 * W / 9, 2 * W / 9), roughness: 0.8 });
+const floor = new THREE.Mesh(new THREE.PlaneGeometry(2 * W, 2 * W), floorMat);
+floor.rotation.x = -Math.PI / 2; add(floor, room, false);
+boxAt(2 * W + 2, 2, 2 * W + 2, 0, -1.02, 0, std(0x3a2a22), room, false);
+const wallMat = std(0xffffff, { map: tex('wallpaper', 2 * W / 6, WALL_H / 6), roughness: 0.95 });
+const trimMat = std(0xf3ead7);
+for (const [k, x, z, w, d] of [['xn', -W - 0.5, 0, 1, 2 * W + 2], ['xp', W + 0.5, 0, 1, 2 * W + 2], ['zn', 0, -W - 0.5, 2 * W + 2, 1], ['zp', 0, W + 0.5, 2 * W + 2, 1]]) {
+  boxAt(w, WALL_H, d, x, WALL_H / 2, z, wallMat, walls[k], false);
+  boxAt(w === 1 ? 0.3 : 2 * W, 0.7, d === 1 ? 0.3 : 2 * W, x - Math.sign(x) * 0.6, 0.35, z - Math.sign(z) * 0.6, trimMat, walls[k], false);
+}
+
+// ---------- ほんのり光る丸（月やランプのにじみ） ----------
+const haloTex = (() => {
+  const cv = document.createElement('canvas'); cv.width = cv.height = 128; const g = cv.getContext('2d');
+  const gr = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+  gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(0.25, 'rgba(255,255,255,0.45)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
+  g.fillStyle = gr; g.fillRect(0, 0, 128, 128); return new THREE.CanvasTexture(cv);
+})();
+function halo(x, y, z, r, color, parent = room) {
+  const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: haloTex, color, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true }));
+  s.position.set(x, y, z); s.scale.setScalar(r); parent.add(s); return s;
+}
+
+// ---------- オーラの縁（ふわっと立つ光のカーテン＋のぼる光の粒） ----------
+const auraGroup = new THREE.Group(); scene.add(auraGroup);
+const curtainMat = new THREE.ShaderMaterial({
+  uniforms: U, transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending,
+  vertexShader: `varying vec2 vUv; varying vec3 vWp; void main(){ vUv=uv; vec4 w=modelMatrix*vec4(position,1.0); vWp=w.xyz; gl_Position=projectionMatrix*viewMatrix*w; }`,
+  fragmentShader: `varying vec2 vUv; varying vec3 vWp; ${SD_GLSL}
+    float hash(vec2 p){ return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453); }
+    float noise(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);
+      return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),f.x),f.y); }
+    void main(){ float v=vUv.y; float n=noise(vec2(vUv.x*0.9, v*1.6-uTime*0.35))*0.65+noise(vec2(vUv.x*2.3+uTime*0.1, v*3.0-uTime*0.6))*0.35;
+      float top=0.45+0.55*n; float a=pow(max(0.0,1.0-v/top),2.0)*(0.3+0.5*n);
+      gl_FragColor=vec4(auraCol(vWp.xz)*a*0.5,1.0); }`,
+});
+let curtain = null;
+function buildCurtain(b) {
+  const r = 0.7, H = 2.2, pts = [], cx = (b.x0 + b.x1) / 2, cz = (b.z0 + b.z1) / 2, hx = (b.x1 - b.x0) / 2, hz = (b.z1 - b.z0) / 2;
+  for (const [sx, sz, qd] of [[1, 1, 0], [-1, 1, 1], [-1, -1, 2], [1, -1, 3]]) for (let i = 0; i <= 6; i++) {
+    const a = (qd + i / 6) * Math.PI / 2; pts.push([cx + sx * (hx - r) + Math.cos(a) * r, cz + sz * (hz - r) + Math.sin(a) * r]);
+  }
+  pts.push(pts[0]);
+  const pos = [], uv = [], idx = []; let len = 0;
+  pts.forEach((p, i) => {
+    if (i) len += Math.hypot(p[0] - pts[i - 1][0], p[1] - pts[i - 1][1]);
+    pos.push(p[0], 0.01, p[1], p[0], H, p[1]); uv.push(len, 0, len, 1);
+    if (i) { const a = (i - 1) * 2; idx.push(a, a + 2, a + 1, a + 1, a + 2, a + 3); }
+  });
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2)); g.setIndex(idx);
+  if (curtain) { curtain.geometry.dispose(); curtain.geometry = g; } else { curtain = new THREE.Mesh(g, curtainMat); curtain.renderOrder = 5; curtain.frustumCulled = false; auraGroup.add(curtain); }
+}
+function points(n, vertexBody, colorExpr, extra = {}) {
+  const seed = new Float32Array(n * 3); for (let i = 0; i < n * 3; i++) seed[i] = Math.random();
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(new Float32Array(n * 3), 3));
+  g.setAttribute('seed', new THREE.Float32BufferAttribute(seed, 3));
+  const p = new THREE.Points(g, new THREE.ShaderMaterial({
+    uniforms: { ...U, uPx: { value: 1 }, uC: { value: new THREE.Vector3() }, ...extra }, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+    vertexShader: `attribute vec3 seed; uniform float uPx; uniform vec3 uC; varying float vA; varying vec2 vP; ${SD_GLSL}
+      void main(){ vec3 p; float size; ${vertexBody} vP=p.xz; vec4 mv=viewMatrix*vec4(p,1.0); gl_Position=projectionMatrix*mv; gl_PointSize=uPx*size/-mv.z; }`,
+    fragmentShader: `uniform vec3 uC; varying float vA; varying vec2 vP; ${SD_GLSL}
+      void main(){ float d=length(gl_PointCoord-0.5); float a=smoothstep(0.5,0.0,d); gl_FragColor=vec4(${colorExpr}*a*a*vA,1.0); }`,
+  }));
+  p.frustumCulled = false; p.renderOrder = 6; return p;
+}
+const motes = points(100, `float s=seed.x*4.0; float e=floor(s), f=fract(s);
+  vec2 q = e<1.0?vec2(mix(uMin.x,uMax.x,f),uMax.y): e<2.0?vec2(uMin.x,mix(uMin.y,uMax.y,f)): e<3.0?vec2(mix(uMin.x,uMax.x,f),uMin.y): vec2(uMax.x,mix(uMin.y,uMax.y,f));
+  float life=fract(seed.y+uTime*0.09*(0.5+seed.z)); q+=vec2(sin(uTime*0.7+seed.y*40.0),cos(uTime*0.6+seed.x*40.0))*0.25*life;
+  p=vec3(q.x,life*3.2,q.y); vA=sin(life*3.14159)*0.9; size=0.07+0.05*seed.z;`, 'auraCol(vP)*0.9');
+auraGroup.add(motes);
+// 枕からのぼる夢のきらめき
+const dreams = points(36, `float life=fract(seed.y+uTime*0.06*(0.6+seed.z));
+  p=uC+vec3((seed.x-0.5)*2.0+sin(uTime*0.5+seed.z*20.0)*0.4*life, life*4.5, (seed.z-0.5)*1.8+cos(uTime*0.4+seed.x*20.0)*0.3*life);
+  vA=sin(life*3.14159); size=0.08+0.09*seed.x;`, 'vec3(1.0,0.86,0.5)*1.1');
+scene.add(dreams);
+
+// ---------- 小物を並べる ----------
+const props = {}, named = {}, bedPts = [];
+function put(name, x, z, ry = 0, o = {}) {
+  const src = props[name]; if (!src) { console.warn('no prop', name); return null; }
+  const m = src.clone(); m.position.set(x, o.y || 0, z); m.rotation.y = ry; if (o.s) m.scale.setScalar(o.s);
+  (o.parent || room).add(m); return m;
+}
+const HP = Math.PI / 2;
+new GLTFLoader().load('../sekai/assets/room.glb', (glb) => {
+  glb.scene.traverse((o) => {
+    if (!o.isMesh) return;
+    o.castShadow = o.receiveShadow = true;
+    const m = o.material; named[m.name] = m;
+    if (m.emissiveIntensity > 0 && m.emissive.getHex() !== 0) o.castShadow = false;
+    patch(m);
+  });
+  for (const c of [...glb.scene.children]) { c.position.set(0, 0, 0); props[c.name] = c; }
+  // 素材の味つけ
+  named.blanket.map = tex('blanket', 2, 2); named.blanket.color.set(0xffffff);
+  named.rug_a.color.set(0x8ea6cc); named.rug_b.color.set(0xb4c4dc);
+  Object.assign(named.ghost, { transparent: true, opacity: 0.82, emissiveIntensity: 0.55 }); named.ghost.emissive.set(0x9fc8ff);
+  named.bug_eye.emissiveIntensity = 2.2; named.nightlight.emissiveIntensity = 1.8; named.robot_eye.emissiveIntensity = 1.5;
+  named.bulb.emissiveIntensity = 0.15; named.star.emissive.set(0xd8ffc8); named.star.emissiveIntensity = 1.2;
+  props.window.traverse((o) => { if (o.isMesh && ['sky', 'moon', 'moon_shade', 'hill', 'house_window', 'star'].includes(o.material.name)) o.visible = false; });
+
+  // ベッドと眠る子（奥の壁ぎわ。ふとんのすそが盤面の奥の辺に届く＝敵の目的地）
+  const fput = (name, x, z, ry = 0, o = {}) => put(name, x, z, ry, { ...o, s: F * (o.s || 1), y: (o.y || 0) * F });
+  const BZ = -W + 5 * F + 0.15;
+  fput('bed_child', -1, BZ);
+  const head = new THREE.Vector3(-1 - 7.3 * F, 6.0 * F, BZ + 0.5 * F);
+  U.uSpot.value.set(head.x + 0.6, 3, head.z + 0.6, 5.2); dreams.material.uniforms.uC.value.set(head.x, 3.8, head.z);
+  bedPts.push(new THREE.Vector3(head.x - 1.5, 5, head.z - 1), new THREE.Vector3(-1 + 10.5 * F, 3, BZ));
+  put('teddy', 2.2, BZ - 1.2, 0.3, { y: 2.7, s: 0.7 });
+  fput('nightstand', -W + 2.2, -W + 1.7);
+  const sh = put('mushroom_light', -W + 2.2, -W + 1.8, 0, { y: 5.9 * F, s: 0.85 });
+  shroomLight.position.set(sh.position.x + 0.6, 5, sh.position.z + 0.8); halo(sh.position.x, 4.3, sh.position.z, 4.5, new THREE.Color(0xff9a5a).multiplyScalar(0.55));
+  fput('rug', 3.5, 5, 0, { y: -0.05, s: 1.1 });
+
+  // 部屋の中のほかの物
+  fput('rocking_horse', 11.5, 11, 2.3, { s: 1.6 }); fput('toy_chest', -5, W - 1.7, Math.PI); put('toy_car', 11.5, 2.5, 2.6); put('pencil_case', 10.6, -3.5, 0.3);
+  put('ruler', -12, 6, 0.8); put('mug', 11, -7.5, 1); put('notebook', 11, 6.5, -0.4);
+  // 左の壁：窓と洋服だんす（敵の出どころ）
+  put('window', -W, WIN.z, HP, { y: WIN.y, s: WIN.s, parent: walls.xn });
+  const vt = tex('window_view'); vt.repeat.set(0.89, 1);
+  if (TSUKI.noMoon) vt.repeat.set(0.62, 0.7);   // 月が写らない所だけ切り出す
+  if (TSUKI.flip) { vt.wrapS = THREE.RepeatWrapping; vt.repeat.x = -0.89; vt.offset.x = 0.945; }
+  const view = new THREE.Mesh(new THREE.PlaneGeometry(8 * WIN.s, 9 * WIN.s), new THREE.MeshBasicMaterial({ map: vt }));
+  view.rotation.y = HP; view.position.set(-W + 0.1, WIN.y + 4.5 * WIN.s, WIN.z); walls.xn.add(view); named.windowView = view.material;
+  if (!TSUKI.noMoon) halo(-W + 0.5, WIN.y + 5.7, WIN.z + (TSUKI.flip ? 1.5 : -1.5), 5.5, new THREE.Color(0xdfe8ff).multiplyScalar(0.35), walls.xn);
+  fput('wardrobe', -W, 10.5, HP, { parent: walls.xn });
+  // 奥の壁：ポスター・棚・光る星
+  for (const [n, x, w, h] of [['poster_castle', 8, 3.2, 3.2], ['poster_balloon', 12, 2.6, 2.6]]) {
+    boxAt(w + 0.3, h + 0.3, 0.14, x, 8.2, -W + 0.07, std(0xf3ead7), walls.zn);
+    const p = new THREE.Mesh(new THREE.PlaneGeometry(w, h), std(0xffffff, { map: tex(n) })); p.position.set(x, 8.2, -W + 0.16); walls.zn.add(p);
+  }
+  fput('shelf', -1, -W, 0, { y: 14.5, parent: walls.zn });
+  put('rocket', -2.6, -W + 0.6, 0.6, { y: 8.15, s: 0.5, parent: walls.zn }); put('book_row', -0.6, -W + 0.7, 0, { y: 8.15, s: 0.45, parent: walls.zn }); put('ring_stacker', 1.3, -W + 0.6, 0, { y: 8.15, s: 0.6, parent: walls.zn });
+  for (const [x, y, s] of [[-9, 9.5, 1], [-6.5, 11.5, 0.7], [-11.5, 12, 0.9], [4.5, 11.8, 0.6], [-3.5, 12.6, 0.8], [10, 11.5, 0.7], [-12.5, 8, 0.6], [6, 13.4, 0.5]])
+    put('star', x, -W, 0, { y, s, parent: walls.zn }).rotation.z = (x * 7) % 1;
+  // 右の壁：机・いす・本だな
+  fput('desk_small', W, -7.5, -HP, { parent: walls.xp }); fput('chair', W - 4.8, -7.5, HP);
+  put('desk_lamp', W - 1.6, -10, 2.2, { y: 7.7 * F, s: 0.8, parent: walls.xp }); put('book_row', W - 1, -7, -HP, { y: 7.7 * F, s: 0.55, parent: walls.xp });
+  put('globe', W - 1.8, -5, 0, { y: 7.7 * F, s: 0.6, parent: walls.xp });
+  fput('bookcase', W, 5, -HP, { parent: walls.xp });
+  // 手前の壁：ドア
+  fput('door', 6, W, Math.PI, { parent: walls.zp });
+
+  applyMood(); startGame();
+}, undefined, (e) => { document.getElementById('hint').textContent = '素材の読み込みに失敗しました：' + e; });
+
+// ---------- 暗さの切り替え ----------
+function applyMood() {
+  const M = MOODS[mood];
+  scene.background.set(M.bg); renderer.toneMappingExposure = M.exposure;
+  hemi.color.set(M.hemi[0]); hemi.groundColor.set(M.hemi[1]); hemi.intensity = M.hemi[2];
+  key.color.set(M.key[0]); key.intensity = M.key[1];
+  U.uDim.value = M.dim; U.uInside.value = M.inside || 1; U.uTint.value.setRGB(...M.tint); U.uMoonCol.value.setRGB(...M.moon);
+  if (named.windowView) named.windowView.color.setScalar(mood === 'eerie' ? 0.8 : 1);
+}
+
+const plusTex = (() => { const cv = document.createElement('canvas'); cv.width = cv.height = 128; const g = cv.getContext('2d');
+  g.fillStyle = 'rgba(20,30,60,0.55)'; g.beginPath(); g.arc(64, 64, 52, 0, 7); g.fill(); g.strokeStyle = '#dff2ff'; g.lineWidth = 6; g.stroke();
+  g.lineWidth = 12; g.lineCap = 'round'; g.beginPath(); g.moveTo(64, 36); g.lineTo(64, 92); g.moveTo(36, 64); g.lineTo(92, 64); g.stroke(); return new THREE.CanvasTexture(cv); })();
+const plus = [0, 1, 2].map(() => { const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: plusTex, depthTest: false, transparent: true })); s.scale.setScalar(3); s.renderOrder = 9; s.visible = false; scene.add(s); return s; });
+
+// =====================================================================
+// ここから遊びの中身（おためし箱 v11 のルールを部屋の盤面に載せたもの）
+// =====================================================================
+const NIGHTS = 5, DREAM_MAX = 20;
+const RES = 4;                                   // 道探し用の細かい目（1マスを4分割）
+const GX0 = LIMIT.x0 - 1, GX1 = LIMIT.x1 + 1, GZ0 = START.z0 - 2, GZ1 = LIMIT.z1 + 1;
+const GW = (GX1 - GX0) * RES, GH = (GZ1 - GZ0) * RES, CW = GX1 - GX0, CH = GZ1 - GZ0;
+const GOAL = { x: 1, hw: 1 };                    // ふとんのすそ（盤面の奥の辺の外）
+const ER = 0.13, MAX_E = 300;
+const KINDS = [
+  { name: '臆病', hate: 2.5, size: 0.82, color: [1.25, 1.4, 1.9] },
+  { name: 'ふつう', hate: 1, size: 1, color: [1, 1, 1] },
+  { name: '勇敢', hate: 0.3, size: 1.2, color: [1.9, 0.55, 0.5] },
+];
+const VAR = 3, FIELDS = KINDS.length * VAR;
+const SHAPES = { b1: [[0, 0]], b2: [[0, 0], [1, 0]], b3: [[-1, 0], [0, 0], [1, 0]], bL: [[0, 0], [1, 0], [0, 1]] };
+const TOOLS = [['tower', '🧸 弓くま', 'tower'], ['light', '💡 明かり', 'light'], ['b1', '■', 'block'], ['b2', '■■', 'block'], ['b3', '■■■', 'block'], ['bL', '▙ L字', 'block'], ['rot', '⟳ 回す'], ['erase', '🗑 けす']];
+const GRANT = { first: { tower: 3, light: 2, block: 3 }, later: { tower: 2, light: 1, block: 2 } };
+// 床に置いてある物：[モデル, 左上のマスx, z, 幅, 奥行, {s:縮尺, ry:向き, top:上に置ける高さ}]
+const PROPS = [
+  // 最初の10×10
+  ['book_red', -3, -5, 2, 3, { top: 0.43 }], ['slipper', 2, -1, 1, 2, { s: 0.85 }], ['ball', -5, -6, 1, 1, { s: 0.6 }],
+  ['toy_car', -5, -1, 1, 2, { s: 0.75 }], ['ring_stacker', 3, -4, 1, 1, { s: 0.58 }], ['mug', 0, -2, 1, 1, { s: 0.75, ry: Math.PI / 2 }],
+  // 左へ広げた先
+  ['book_blue', -9, -5, 2, 3, { top: 0.43 }], ['teddy', -9, 0, 2, 2, { s: 0.85, ry: 0.6 }],
+  // 右へ広げた先
+  ['book_green', 5, -4, 2, 3, { top: 0.43 }], ['drum', 5, 0, 2, 2, {}], ['rocket', 6, -7, 1, 1, { s: 0.5 }],
+  // 手前へ1回目
+  ['notebook', -1, 3, 2, 3, { top: 0.21 }], ['robot', -5, 4, 2, 1, {}], ['slipper', 3, 3, 1, 2, { s: 0.85, ry: 0.3 }],
+  // 手前へ2回目
+  ['globe', 1, 7, 2, 1, { s: 0.55 }], ['pencil_case', -6, 6, 1, 3, {}], ['ball', -3, 8, 1, 1, { s: 0.6 }], ['toy_car', 3, 8, 1, 2, { s: 0.75, ry: 3 }],
+  // 角
+  ['mug', -8, 4, 1, 1, { s: 0.75 }], ['ring_stacker', -9, 7, 1, 1, { s: 0.58 }], ['ball', 6, 4, 1, 1, { s: 0.6 }], ['mug', 5, 8, 1, 1, { s: 0.75, ry: 2 }],
+];
+const BONUS = { x0: '本の高台とくまさん', x1: '本の高台とたいこ', z1a: 'ノートの高台とロボット', z1b: '地球儀と筆箱' };
+const SLIDERS = [
+  ['tilt', '視点の傾き(度)', 0, 70, 1, 52], ['spin', '視点の回転(度)', 0, 90, 5, 45], ['slow', '置くときの時間の速さ', 0.1, 1, 0.1, 0.3],
+  ['count', '夜1の敵の数', 10, 150, 5, 40], ['countAdd', '夜ごとに増える数', 0, 60, 5, 30], ['rate', '湧く勢い(匹/秒)', 1, 20, 1, 4],
+  ['spawnW', '湧き口の広さ', 1, 8, 0.5, 4], ['speed', '敵の速さ', 0.2, 2.5, 0.05, 0.6], ['hp', '敵の体力', 1, 10, 1, 2],
+  ['range', '弓の届く範囲', 1, 4, 0.1, 2.2], ['fire', '弓の連射(発/秒)', 0.5, 5, 0.5, 2], ['highRange', '高台 弓の射程×', 1, 2, 0.1, 1.4], ['highDmg', '高台 弓の威力×', 0.2, 1, 0.1, 0.5],
+  ['lightR', '明かりの範囲', 0.6, 2.5, 0.1, 1.9], ['lightHate', '明かりの嫌がり度', 0, 20, 1, 11], ['highLightR', '高台 明かり範囲×', 1, 2, 0.1, 1.5], ['highHate', '高台 明かり強さ×', 0.2, 1, 0.1, 0.5],
+  ['spread', '個体差の幅', 0, 2, 0.1, 0.8], ['timid', '臆病な子(%)', 0, 100, 5, 40], ['brave', '勇敢な子(%)', 0, 100, 5, 10], ['crowd', '混雑の嫌がり度', 0, 5, 0.25, 1.5],
+];
+const P = {};
+for (const s of SLIDERS) P[s[0]] = s[5];
+const SAVE_KEY = 'toy-td-yoru-tune';
+try { const sv = JSON.parse(localStorage.getItem(SAVE_KEY) || '{}'); for (const [k, , min, max] of SLIDERS) if (typeof sv[k] === 'number' && sv[k] >= min && sv[k] <= max) P[k] = sv[k]; } catch (e) { /* 初期値のまま */ }
+const saveTune = () => { try { localStorage.setItem(SAVE_KEY, JSON.stringify(P)); } catch (e) { /* 無視 */ } };
+
+// ---------- 状態 ----------
+const B = { ...START };                          // いまの盤面（マス単位）
+let gateEdge = 'z1';                             // 湧き口のある辺。広げるたびに新しい辺へ移る
+let night = 1, phase = 'load', dream = DREAM_MAX; // phase: load / prep / wave / expand / win / lose
+const inv = { tower: 0, light: 0, block: 0 };
+let tool = 'tower', rot = 0, timeScale = 1, paused = false;
+let items = [], foes = [], arrows = [], fields = [];
+let toSpawn = 0, spawnAcc = 0, killed = 0, litCount = 0, clock = 0, nextColor = 0, frontGrows = 0;
+const solid = new Uint8Array(CW * CH);
+const dummy = new THREE.Object3D(), tmpColor = new THREE.Color();
+const flat = (c, opacity) => new THREE.MeshBasicMaterial({ color: c, transparent: true, opacity, depthWrite: false });
+
+// ---------- 置く前のお試し表示など ----------
+const ghostCells = [];
+for (let i = 0; i < 3; i++) { const m = new THREE.Mesh(new THREE.PlaneGeometry(0.94, 0.94), flat(0x5fb878, 0.6)); m.rotation.x = -Math.PI / 2; m.visible = false; m.renderOrder = 7; scene.add(m); ghostCells.push(m); }
+const ringGeo = new THREE.RingGeometry(0.97, 1, 64), discGeo = new THREE.CircleGeometry(1, 48);
+const makeRing = (color, opacity) => { const m = new THREE.Mesh(ringGeo, flat(color, opacity)); m.rotation.x = -Math.PI / 2; m.renderOrder = 7; return m; };
+const ghostRing = makeRing(0xffffff, 0.9); ghostRing.visible = false; scene.add(ghostRing);
+const glowTex = (() => { const c = document.createElement('canvas'); c.width = c.height = 128; const g = c.getContext('2d'), gr = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+  gr.addColorStop(0, 'rgba(255,225,140,0.75)'); gr.addColorStop(0.5, 'rgba(255,215,120,0.34)'); gr.addColorStop(1, 'rgba(255,215,120,0)'); g.fillStyle = gr; g.fillRect(0, 0, 128, 128); return new THREE.CanvasTexture(c); })();
+const arrowMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(0.05, 0.05, 0.34), new THREE.MeshBasicMaterial({ color: 0xfff2b0 }), 300);
+const markMesh = new THREE.InstancedMesh(new THREE.SphereGeometry(0.05, 8, 6), new THREE.MeshBasicMaterial({ color: 0xffffff }), MAX_E);
+const MARK_Y = new THREE.Color(0xffd23a), MARK_B = new THREE.Color(0x8fd8ff), LIT = new THREE.Color(2.2, 1.9, 1.0);
+const pathDots = new THREE.InstancedMesh(new THREE.CircleGeometry(0.09, 10), flat(0xffffff, 0.9), 500);
+for (const m of [arrowMesh, markMesh, pathDots]) { m.count = 0; m.frustumCulled = false; m.renderOrder = 8; scene.add(m); }
+const gateGlow = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), flat(0xb060ff, 0.28)); gateGlow.rotation.x = -Math.PI / 2; gateGlow.renderOrder = 6; scene.add(gateGlow);
+let bugParts = [];   // 敵（ホコリ虫）をまとめて描くための部品
+
+const BLOCK_COLORS = [0xe8615a, 0xf4b942, 0x5fb878, 0x4f9dde, 0xb07cd8];
+const blockGeo = new THREE.BoxGeometry(0.92, 0.6, 0.92);
+const blockMats = BLOCK_COLORS.map((c) => std(c, { roughness: 0.6 }));
+function shadow(o) { o.traverse((m) => { if (m.isMesh) { m.castShadow = true; m.receiveShadow = true; } }); return o; }
+function buildMesh(it) {
+  const g = new THREE.Group(), [cx, cz] = it.cells[0];
+  if (it.type === 'tower') {
+    it.model = props.turret_bear.clone(); it.model.scale.setScalar(0.8); g.add(it.model);
+    it.ring = makeRing(0xffffff, 0.35); it.ring.position.y = 0.03 - it.high; it.ring.visible = false; g.add(it.ring);
+    g.position.set(cx + 0.5, it.high, cz + 0.5);
+  } else if (it.type === 'light') {
+    const m = props.mushroom_light.clone(); m.scale.setScalar(0.45); g.add(m);
+    it.disc = new THREE.Mesh(discGeo, new THREE.MeshBasicMaterial({ map: glowTex, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending })); it.disc.rotation.x = -Math.PI / 2; it.disc.position.y = 0.03 - it.high; it.disc.renderOrder = 4; g.add(it.disc);
+    g.position.set(cx + 0.5, it.high, cz + 0.5);
+  } else if (it.type === 'block') {
+    for (const [x, z] of it.cells) { const b = new THREE.Mesh(blockGeo, blockMats[it.color % blockMats.length]); b.position.set(x + 0.5, 0.3, z + 0.5); g.add(b); }
+    shadow(g);
+  } else if (it.type === 'prop') {
+    const m = props[it.kind].clone(); if (it.o.s) m.scale.setScalar(it.o.s); m.rotation.y = it.o.ry || 0; g.add(m);
+    g.position.set(it.x0 + it.w / 2, 0, it.z0 + it.d / 2);
+  }
+  it.mesh = g; scene.add(g); refreshItemLook(it);
+}
+const towerRange = (it) => P.range * (it.high ? P.highRange : 1), towerDmg = (it) => (it.high ? P.highDmg : 1);
+const lightR = (it) => P.lightR * (it.high ? P.highLightR : 1), lightPow = (it) => (it.high ? P.highHate : 1);
+function refreshItemLook(it) {
+  if (it.type === 'tower') it.ring.scale.setScalar(towerRange(it));
+  if (it.type === 'light') { it.disc.scale.setScalar(lightR(it)); it.disc.material.opacity = it.high ? Math.max(0.35, P.highHate) : 1; }
+}
+const cx0 = (it) => it.cells[0][0] + 0.5, cz0 = (it) => it.cells[0][1] + 0.5;
+const inBoardCell = (x, z) => x >= B.x0 && x < B.x1 && z >= B.z0 && z < B.z1;
+const isActive = (it) => it.type !== 'prop' || it.cells.every(([x, z]) => inBoardCell(x, z));
+const isSolid = (it) => (it.type === 'prop' || it.type === 'block') && isActive(it);
+
+// ---------- 湧き口と、通れる場所 ----------
+function gate() { // { edge, a, b }：辺に沿った範囲。ベッドからいちばん遠い側に置く
+  const w = P.spawnW;
+  if (gateEdge === 'z1') { const a = B.x0 + 0.5, b = Math.min(B.x1 - 0.5, a + w); return { edge: 'z1', a, b }; }
+  const b = B.z1 - 0.5, a = Math.max(B.z0 + 0.5, b - w); return { edge: gateEdge, a, b };
+}
+function inGate(x, z, g) {
+  if (g.edge === 'z1') return z >= B.z1 && z < B.z1 + 1 && x > g.a && x < g.b;
+  if (g.edge === 'x0') return x < B.x0 && x > B.x0 - 1 && z > g.a && z < g.b;
+  return x >= B.x1 && x < B.x1 + 1 && z > g.a && z < g.b;
+}
+const inGoal = (x, z) => z < B.z0 && z > B.z0 - 1.5 && Math.abs(x - GOAL.x) < GOAL.hw;
+const passable = (x, z, g) => (x > B.x0 && x < B.x1 && z > B.z0 && z < B.z1) || inGoal(x, z) || inGate(x, z, g);
+const nodeX = (i) => GX0 + (i + 0.5) / RES, nodeZ = (j) => GZ0 + (j + 0.5) / RES;
+const ni = (x) => Math.min(GW - 1, Math.max(0, Math.floor((x - GX0) * RES))), nj = (z) => Math.min(GH - 1, Math.max(0, Math.floor((z - GZ0) * RES)));
+const cellIdx = (cx, cz) => (cz - GZ0) * CW + (cx - GX0);
+function blockedNodes(extraCells) {
+  const b = new Uint8Array(GW * GH), g = gate();
+  for (let j = 0; j < GH; j++) for (let i = 0; i < GW; i++) if (!passable(nodeX(i), nodeZ(j), g)) b[j * GW + i] = 1;
+  const mark = (cx, cz) => { for (let j = 0; j < RES; j++) for (let i = 0; i < RES; i++) b[((cz - GZ0) * RES + j) * GW + (cx - GX0) * RES + i] = 1; };
+  for (const it of items) if (isSolid(it)) for (const [x, z] of it.cells) mark(x, z);
+  if (extraCells) for (const [x, z] of extraCells) mark(x, z);
+  return b;
+}
+const NB = [[1, 0, 1], [-1, 0, 1], [0, 1, 1], [0, -1, 1], [1, 1, 1.4142], [1, -1, 1.4142], [-1, 1, 1.4142], [-1, -1, 1.4142]];
+function canStep(b, i, j, di, dj) {
+  const a = i + di, c = j + dj;
+  if (a < 0 || c < 0 || a >= GW || c >= GH || b[c * GW + a]) return false;
+  if (di && dj && (b[j * GW + a] || b[c * GW + i])) return false;
+  return true;
+}
+// 枕（ふとんのすそ）までの遠さを、全部の点に書いておく
+const heapV = new Float64Array(GW * GH * 4), heapK = new Int32Array(GW * GH * 4);
+function dijkstra(b, cost) {
+  const d = new Float64Array(GW * GH).fill(Infinity); let n = 0;
+  const push = (v, k) => { let c = n++; while (c > 0) { const p = (c - 1) >> 1; if (heapV[p] <= v) break; heapV[c] = heapV[p]; heapK[c] = heapK[p]; c = p; } heapV[c] = v; heapK[c] = k; };
+  const pop = () => { const v = heapV[--n], k = heapK[n]; let p = 0; for (;;) { let l = p * 2 + 1; if (l >= n) break; if (l + 1 < n && heapV[l + 1] < heapV[l]) l++; if (heapV[l] >= v) break; heapV[p] = heapV[l]; heapK[p] = heapK[l]; p = l; } heapV[p] = v; heapK[p] = k; };
+  for (let j = 0; j < GH; j++) for (let i = 0; i < GW; i++) { const k = j * GW + i; if (!b[k] && nodeZ(j) < B.z0 - 0.3) { d[k] = 0; push(0, k); } }
+  while (n > 0) {
+    const v = heapV[0], k = heapK[0]; pop(); if (v !== d[k]) continue;
+    const i = k % GW, j = (k / GW) | 0;
+    for (const [di, dj, len] of NB) {
+      if (!canStep(b, i, j, di, dj)) continue;
+      const nk = (j + dj) * GW + i + di, nv = v + len * (cost[nk] + cost[k]) * 0.5;
+      if (nv < d[nk] && n < heapV.length) { d[nk] = nv; push(nv, nk); }
+    }
+  }
+  return d;
+}
+const ONES = new Float32Array(GW * GH).fill(1);
+function pathStillOpen(extraCells) {
+  const b = blockedNodes(extraCells), d = dijkstra(b, ONES);
+  for (let k = 0; k < d.length; k++) if (!b[k] && d[k] === Infinity) return false;
+  return true;
+}
+const wobble = (x, z, s) => Math.sin(x * 1.7 + s * 2.1) * Math.cos(z * 1.3 + s * 3.7) + Math.sin((x + z) * 0.9 + s * 5.3) * 0.6;
+let baseB = null, baseNear = null, lightAmt = new Float32Array(GW * GH), dens = new Float32Array(GW * GH), fieldTurn = 0, fieldClock = 0;
+function buildField(f) {
+  const kind = KINDS[(f / VAR) | 0], hate = P.lightHate * kind.hate * Math.exp(P.spread * ((f % VAR) - 1)), crowd = P.crowd * 0.5;
+  const cost = new Float32Array(GW * GH);
+  for (let j = 0; j < GH; j++) for (let i = 0; i < GW; i++) {
+    const k = j * GW + i; if (baseB[k]) continue;
+    cost[k] = 1 + 0.35 * (wobble(nodeX(i), nodeZ(j), f + 1) * 0.5 + 0.8) + baseNear[k] * 0.6 + lightAmt[k] * hate + dens[k] * crowd;
+  }
+  fields[f] = dijkstra(baseB, cost);
+}
+function rebuildFields() {
+  const b = baseB = blockedNodes();
+  solid.fill(0);
+  for (const it of items) if (isSolid(it)) for (const [x, z] of it.cells) solid[cellIdx(x, z)] = 1;
+  const lights = items.filter((it) => it.type === 'light');
+  baseNear = new Uint8Array(GW * GH); lightAmt = new Float32Array(GW * GH);
+  for (let j = 0; j < GH; j++) for (let i = 0; i < GW; i++) {
+    const k = j * GW + i; if (b[k]) continue; const x = nodeX(i), z = nodeZ(j);
+    for (const [di, dj] of NB) { const a = i + di, c = j + dj; if (a >= 0 && c >= 0 && a < GW && c < GH && b[c * GW + a]) baseNear[k] = 1; }
+    for (const L of lights) { const v = lightPow(L) * (1 - Math.hypot(x - cx0(L), z - cz0(L)) / lightR(L)); if (v > lightAmt[k]) lightAmt[k] = v; }
+  }
+  for (let f = 0; f < FIELDS; f++) buildField(f);
+  // 湧き口のしるし（暗がりの紫のもや）
+  const g = gate(), mid = (g.a + g.b) / 2, len = g.b - g.a;
+  if (g.edge === 'z1') { gateGlow.scale.set(len, 1.6, 1); gateGlow.position.set(mid, 0.04, B.z1 + 0.6); }
+  else { gateGlow.scale.set(1.6, len, 1); gateGlow.position.set(g.edge === 'x0' ? B.x0 - 0.6 : B.x1 + 0.6, 0.04, mid); }
+}
+function refreshCrowd(dt) { // 混み具合を見ながら少しずつ道を選び直す
+  if (!foes.length) return;
+  fieldClock += dt; if (fieldClock < 0.15) return; fieldClock = 0;
+  dens.fill(0);
+  if (P.crowd > 0) for (const e of foes) {
+    if (e.dying || e.approach) continue;
+    const ci = ni(e.x), cj = nj(e.z);
+    for (let j = cj - 2; j <= cj + 2; j++) for (let i = ci - 2; i <= ci + 2; i++) {
+      if (i < 0 || j < 0 || i >= GW || j >= GH) continue;
+      const w = 1 - Math.hypot(nodeX(i) - e.x, nodeZ(j) - e.z) / 0.55; if (w > 0) dens[j * GW + i] += w;
+    }
+  }
+  for (let n = 0; n < 2; n++) { buildField(fieldTurn); fieldTurn = (fieldTurn + 1) % FIELDS; }
+}
+
+// ---------- 置く・消す ----------
+const covers = (it, cx, cz) => it.cells.some(([x, z]) => x === cx && z === cz);
+const propAt = (cx, cz) => items.find((it) => it.type === 'prop' && isActive(it) && covers(it, cx, cz));
+const occupantAt = (cx, cz) => items.find((it) => it.type !== 'prop' && covers(it, cx, cz));
+const itemAt = (cx, cz) => occupantAt(cx, cz) || propAt(cx, cz);
+const invKey = (t) => (SHAPES[t] ? 'block' : t);
+function cellsFor(t, cx, cz) {
+  if (!SHAPES[t]) return [[cx, cz]];
+  return SHAPES[t].map(([x, z]) => { for (let r = 0; r < rot; r++) [x, z] = [-z, x]; return [cx + x, cz + z]; });
+}
+function canPlace(t, cx, cz) {
+  const cells = cellsFor(t, cx, cz);
+  if (inv[invKey(t)] <= 0) return { ok: false, cells, why: 'もう手持ちがありません（夜を越えると増えます）' };
+  for (const [x, z] of cells) {
+    if (!inBoardCell(x, z)) return { ok: false, cells, why: '光の内側にだけ置けます' };
+    if (occupantAt(x, z)) return { ok: false, cells, why: 'そこにはもう置いてあります' };
+    const pr = propAt(x, z);
+    if (pr) {
+      if (!pr.o.top) return { ok: false, cells, why: 'その上には置けません' };
+      if (SHAPES[t]) return { ok: false, cells, why: '高台に置けるのは弓くまと明かりだけです' };
+      return { ok: true, cells, high: pr.o.top };
+    }
+  }
+  if (SHAPES[t] && !pathStillOpen(cells)) return { ok: false, cells, why: '道を完全にはふさげません' };
+  return { ok: true, cells };
+}
+function place(t, cx, cz) {
+  const c = canPlace(t, cx, cz);
+  if (!c.ok) { toast(c.why); return false; }
+  const it = { cells: c.cells, high: c.high || 0 };
+  if (t === 'tower') Object.assign(it, { type: 'tower', cool: 0 });
+  else if (t === 'light') it.type = 'light';
+  else Object.assign(it, { type: 'block', color: nextColor++ });
+  inv[it.type]--; items.push(it); buildMesh(it); rebuildFields(); updateButtons();
+  return true;
+}
+function removeItem(it) { scene.remove(it.mesh); items = items.filter((x) => x !== it); inv[it.type]++; rebuildFields(); updateButtons(); }
+function unblock() { // 道がふさがっていたら、積み木を新しい順に手持ちへ戻す
+  let moved = 0;
+  while (!pathStillOpen()) { const b = items.filter((it) => it.type === 'block').pop(); if (!b) break; scene.remove(b.mesh); items = items.filter((it) => it !== b); inv.block++; moved++; }
+  if (moved) toast('道をふさぐ積み木を手持ちに戻しました');
+}
+
+// ---------- 敵 ----------
+function spawnFoe() {
+  if (foes.length >= MAX_E) return;
+  const g = gate(), t = g.a + 0.3 + Math.random() * Math.max(0.1, g.b - g.a - 0.6), far = 2 + Math.random() * 3;
+  const r = Math.random() * 100, kind = r < P.timid ? 0 : r < P.timid + P.brave ? 2 : 1;
+  const e = { kind, hp: P.hp + (night >= 5 ? 2 : night >= 3 ? 1 : 0), incoming: 0, f: kind * VAR + ((Math.random() * VAR) | 0), ph: Math.random() * 6.28, sp: 0.8 + Math.random() * 0.4,
+    dying: 0, lit: 0, dark: 9, startle: 0, everLit: false, approach: true, vx: 0, vz: 0 };
+  if (g.edge === 'z1') { e.x = t; e.z = B.z1 + far; e.ax = 0; e.az = -1; }
+  else if (g.edge === 'x0') { e.x = B.x0 - far; e.z = t; e.ax = 1; e.az = 0; }
+  else { e.x = B.x1 + far; e.z = t; e.ax = -1; e.az = 0; }
+  foes.push(e);
+}
+function fieldDir(e) {
+  const d = fields[e.f], i = ni(e.x), j = nj(e.z);
+  let best = d[j * GW + i], bi = 0, bj = 0;
+  for (const [di, dj] of NB) {
+    const a = i + di, c = j + dj; if (a < 0 || c < 0 || a >= GW || c >= GH) continue;
+    if (di && dj && (d[j * GW + a] === Infinity || d[c * GW + i] === Infinity)) continue;
+    const v = d[c * GW + a]; if (v < best) { best = v; bi = di; bj = dj; }
+  }
+  if (!bi && !bj) return [0, -1];
+  const ti = i + bi, tj = j + bj; let best2 = best, ci = ti, cj = tj;
+  for (const [di, dj] of NB) {
+    const a = ti + di, c = tj + dj; if (a < 0 || c < 0 || a >= GW || c >= GH) continue;
+    if (di && dj && (d[tj * GW + a] === Infinity || d[c * GW + ti] === Infinity)) continue;
+    const v = d[c * GW + a]; if (v < best2) { best2 = v; ci = a; cj = c; }
+  }
+  const tx = (nodeX(ti) + nodeX(ci)) / 2 - e.x, tz = (nodeZ(tj) + nodeZ(cj)) / 2 - e.z, l = Math.hypot(tx, tz) || 1;
+  return [tx / l, tz / l];
+}
+function stepFoes(dt) {
+  const g = gate(), posts = items.filter((it) => (it.type === 'tower' || it.type === 'light') && !it.high);
+  for (const e of foes) {
+    if (e.dying) { e.dying += dt; continue; }
+    e.px = e.x; e.pz = e.z;
+    let dx, dz, sp = P.speed * e.sp;
+    if (e.approach) { dx = e.ax; dz = e.az; if (passable(e.x, e.z, g)) e.approach = false; }
+    else {
+      const lit = lightAmt[nj(e.z) * GW + ni(e.x)];
+      if (lit > 0.05) { if (!e.lit && e.dark > 1.2) { e.startle = 0.5; if (!e.everLit) { e.everLit = true; litCount++; } } e.lit = lit; e.dark = 0; }
+      else { e.lit = 0; e.dark += dt; }
+      if (e.startle > 0) { e.startle -= dt; sp *= 0.05; } else if (e.lit) sp *= 1.2;
+      [dx, dz] = fieldDir(e);
+      const w = Math.sin(clock * 1.3 * e.sp + e.ph) * 0.5, cs = Math.cos(w), sn = Math.sin(w);
+      [dx, dz] = [dx * cs - dz * sn, dx * sn + dz * cs];
+    }
+    const k = 1 - Math.exp(-dt * 5);
+    e.vx += (dx * sp - e.vx) * k; e.vz += (dz * sp - e.vz) * k;
+    e.x += e.vx * dt; e.z += e.vz * dt;
+  }
+  const n = foes.length, D = ER * 2;
+  for (let a = 0; a < n; a++) {
+    const A = foes[a]; if (A.dying) continue;
+    for (let c = a + 1; c < n; c++) {
+      const C = foes[c]; if (C.dying) continue;
+      const dx = C.x - A.x; if (dx > D || dx < -D) continue;
+      const dz = C.z - A.z; if (dz > D || dz < -D) continue;
+      const dd = dx * dx + dz * dz;
+      if (dd < D * D && dd > 1e-8) { const l = Math.sqrt(dd), p = (D - l) * 0.5 / l; A.x -= dx * p; A.z -= dz * p; C.x += dx * p; C.z += dz * p; }
+      else if (dd <= 1e-8) A.x += 0.01;
+    }
+  }
+  for (const e of foes) {
+    if (e.dying) continue;
+    if (e.approach) { // 暗がりから来る間は、押し合いで湧き口の幅からはみ出さない
+      if (g.edge === 'z1') e.x = Math.max(g.a + ER, Math.min(g.b - ER, e.x)); else e.z = Math.max(g.a + ER, Math.min(g.b - ER, e.z));
+      continue;
+    }
+    for (const it of posts) { const r = (it.type === 'light' ? 0.2 : 0.34) + ER, dx = e.x - cx0(it), dz = e.z - cz0(it), dd = Math.hypot(dx, dz); if (dd < r && dd > 1e-6) { e.x += dx / dd * (r - dd); e.z += dz / dd * (r - dd); } }
+    const cx = Math.floor(e.x), cz = Math.floor(e.z);
+    for (let z = cz - 1; z <= cz + 1; z++) for (let x = cx - 1; x <= cx + 1; x++) {
+      if (x < GX0 || z < GZ0 || x >= GX1 || z >= GZ1 || !solid[cellIdx(x, z)]) continue;
+      const qx = Math.max(x, Math.min(e.x, x + 1)), qz = Math.max(z, Math.min(e.z, z + 1)), dx = e.x - qx, dz = e.z - qz, dd = Math.hypot(dx, dz);
+      if (dd > 1e-6) { if (dd < ER) { e.x += dx / dd * (ER - dd); e.z += dz / dd * (ER - dd); } }
+      else { const l = e.x - x, r = x + 1 - e.x, t = e.z - z, bt = z + 1 - e.z, m = Math.min(l, r, t, bt); if (m === l) e.x = x - ER; else if (m === r) e.x = x + 1 + ER; else if (m === t) e.z = z - ER; else e.z = z + 1 + ER; }
+    }
+    // 光の縁は越えられない（湧き口と、ふとんのすその前だけ開いている）
+    if (!passable(e.x, e.z, g)) { if (passable(e.px, e.z, g)) e.x = e.px; else if (passable(e.x, e.pz, g)) e.z = e.pz; else { e.x = e.px; e.z = e.pz; } }
+    if (e.z < B.z0 - 0.35) { e.gone = true; dream = Math.max(0, dream - 1); bump = 1; }
+  }
+  foes = foes.filter((e) => !e.gone && e.dying < 0.25);
+}
+let bump = 0;
+function stepTowers(dt) {
+  for (const t of items) {
+    if (t.type !== 'tower') continue;
+    t.cool -= dt; if (t.cool > 0) continue;
+    const tx = cx0(t), tz = cz0(t), range = towerRange(t), dmg = towerDmg(t);
+    let best = null, bs = Infinity;
+    for (const e of foes) {
+      if (e.dying || e.incoming >= e.hp - 1e-6) continue;
+      if (Math.hypot(e.x - tx, e.z - tz) > range) continue;
+      const s = e.approach ? 1e6 : fields[4][nj(e.z) * GW + ni(e.x)]; if (s < bs) { bs = s; best = e; } // ふとんに近いものから
+    }
+    if (best && arrows.length < 300) {
+      best.incoming += dmg; t.cool = 1 / P.fire; t.model.rotation.y = Math.atan2(best.x - tx, best.z - tz);
+      arrows.push({ x: tx, y: 1.5 + t.high, z: tz, e: best, dmg });
+    } else t.cool = 0;
+  }
+  for (const a of arrows) {
+    const e = a.e; if (e.dying || e.gone) { a.done = true; continue; }
+    const dx = e.x - a.x, dy = 0.2 - a.y, dz = e.z - a.z, l = Math.hypot(dx, dy, dz), s = 11 * dt;
+    if (l <= s + 0.05) { a.done = true; e.hp -= a.dmg; e.incoming -= a.dmg; if (e.hp <= 1e-6) { e.dying = 0.001; killed++; } }
+    else { a.x += dx / l * s; a.y += dy / l * s; a.z += dz / l * s; a.dx = dx; a.dy = dy; a.dz = dz; }
+  }
+  arrows = arrows.filter((a) => !a.done);
+}
+
+// ---------- 夜の流れ ----------
+const waveSize = (n) => Math.round(P.count + P.countAdd * (n - 1));
+function grant(g) { for (const k in g) inv[k] += g[k]; }
+function setPhase(p) {
+  phase = p; setPending(null);
+  if (p === 'expand') openExpand(); else closeExpand();
+  if (p === 'win' || p === 'lose') {
+    document.getElementById('bannerText').textContent = p === 'win' ? `朝が来ました ☀\n5つの夜を守りきりました（のこったゆめ ♥${dream}）` : `目がさめてしまいました…\n（夜 ${night} まで守りました）`;
+    document.getElementById('banner').hidden = false;
+  }
+  updateButtons();
+}
+function startNight() { if (phase !== 'prep') return; toSpawn = waveSize(night); spawnAcc = 0; killed = 0; litCount = 0; paused = false; setPhase('wave'); }
+function step(dt) {
+  clock += dt;
+  if (phase !== 'wave') return;
+  if (toSpawn > 0) { spawnAcc += dt * (P.rate + (night - 1) * 0.5); while (spawnAcc >= 1 && toSpawn > 0) { spawnAcc--; toSpawn--; spawnFoe(); } }
+  refreshCrowd(dt); stepFoes(dt); stepTowers(dt);
+  if (dream <= 0) { foes = []; arrows = []; toSpawn = 0; setPhase('lose'); return; }
+  if (toSpawn === 0 && foes.length === 0) {
+    arrows = [];
+    if (night >= NIGHTS) setPhase('win');
+    else { toast(`夜 ${night} を守りきりました`, 2500); setPhase('expand'); }
+  }
+}
+
+// ---------- 広げる場所を選ぶ ----------
+const shown = { ...START };
+let expanding = false, margin = 2, cands = [];
+function candidates() {
+  const c = [];
+  if (B.x0 > LIMIT.x0) c.push({ k: 'x0', v: B.x0 - STEP, r: [B.x0 - STEP, B.z0, B.x0, B.z1], label: `左へ：${BONUS.x0}` });
+  if (B.x1 < LIMIT.x1) c.push({ k: 'x1', v: B.x1 + STEP, r: [B.x1, B.z0, B.x1 + STEP, B.z1], label: `右へ：${BONUS.x1}` });
+  if (B.z1 < LIMIT.z1) c.push({ k: 'z1', v: B.z1 + STEP, r: [B.x0, B.z1, B.x1, B.z1 + STEP], label: `手前へ：${frontGrows ? BONUS.z1b : BONUS.z1a}` });
+  return c;
+}
+const labelsEl = document.getElementById('labels');
+function openExpand() {
+  cands = candidates(); expanding = cands.length > 0;
+  if (!expanding) { nextNight(); return; }
+  view.zoom = 1; view.panX = view.panZ = 0;
+  U.uCandOn.value = 1; U.uHover.value = -1; U.uGrid.value = 0;
+  U.uCand.value.forEach((v, i) => { const c = cands[i]; if (c) v.set(...c.r); else v.set(0, 0, 0, 0); });
+  labelsEl.innerHTML = ''; cands.forEach((c) => { c.el = document.createElement('div'); c.el.innerHTML = `<b>${c.label.split('：')[0]}</b>${c.label.split('：')[1]}`; labelsEl.append(c.el); });
+  gateGlow.visible = false;
+}
+function closeExpand() { expanding = false; cands = []; U.uCandOn.value = 0; U.uGrid.value = 1; labelsEl.innerHTML = ''; gateGlow.visible = true; }
+function candAt(cx, cy) { const p = groundAt(cx, cy); if (!p) return -1; return cands.findIndex((c) => p.x >= c.r[0] - 0.5 && p.x <= c.r[2] + 0.5 && p.z >= c.r[1] - 0.5 && p.z <= c.r[3] + 0.5); }
+function pickCand(i) {
+  const c = cands[i]; if (!c) return;
+  B[c.k] = c.v; gateEdge = c.k; if (c.k === 'z1') frontGrows++;   // 湧き口は新しく開いた辺へ移る
+  nextNight();
+}
+function nextNight() { night++; grant(GRANT.later); setPhase('prep'); unblock(); rebuildFields(); toast(`夜 ${night}：弓くま+${GRANT.later.tower}・明かり+${GRANT.later.light}・積み木+${GRANT.later.block}`, 3000); }
+
+// ---------- 視点 ----------
+const view = { yaw: 0, yawTo: 0, zoom: 1, panX: 0, panZ: 0 };
+function fitCamera() {
+  const st = document.getElementById('stage'), w = st.clientWidth, h = st.clientHeight; if (!w || !h) return;
+  renderer.setSize(w, h, false); camera.aspect = w / h;
+  const px = h * renderer.getPixelRatio() / Math.tan(FOV * Math.PI / 360);
+  motes.material.uniforms.uPx.value = dreams.material.uniforms.uPx.value = px;
+  const t = P.tilt * Math.PI / 180, a = view.yaw + P.spin * Math.PI / 180, sy = Math.sin(a), cy = Math.cos(a);
+  const dir = new THREE.Vector3(Math.sin(t) * sy, Math.cos(t), Math.sin(t) * cy);
+  camera.up.set(-sy, 0, -cy);
+  walls.xn.visible = dir.x > 0.05; walls.xp.visible = dir.x < -0.05; walls.zn.visible = dir.z > 0.05; walls.zp.visible = dir.z < -0.05;
+  const pts = []; for (const x of [shown.x0 - margin, shown.x1 + margin]) for (const z of [shown.z0 - margin, shown.z1 + margin]) for (const y of [0, 3]) pts.push(new THREE.Vector3(x, y, z));
+  pts.push(...bedPts);
+  const c = new THREE.Vector3((shown.x0 + shown.x1) / 2, 0, (shown.z0 + shown.z1) / 2); let lo = 8, hi = 260;
+  const fits = (d) => { camera.position.copy(c).addScaledVector(dir, d); camera.lookAt(c); camera.updateProjectionMatrix(); camera.updateMatrixWorld();
+    return pts.every((p) => { const s = p.clone().project(camera); return Math.abs(s.x) < 0.94 && Math.abs(s.y) < 0.9; }); };
+  for (let i = 0; i < 20; i++) { const m = (lo + hi) / 2; if (fits(m)) hi = m; else lo = m; }
+  view.zoom = Math.max(1, Math.min(4, view.zoom));
+  const lim = view.zoom > 1.01 ? 1 : 0, hx = (shown.x1 - shown.x0) / 2 + 2, hz = (shown.z1 - shown.z0) / 2 + 2;
+  view.panX = Math.max(-hx, Math.min(hx, view.panX)) * lim; view.panZ = Math.max(-hz, Math.min(hz, view.panZ)) * lim;
+  c.x += view.panX; c.z += view.panZ;
+  camera.position.copy(c).addScaledVector(dir, hi / view.zoom); camera.lookAt(c); camera.updateProjectionMatrix(); camera.updateMatrixWorld();
+}
+new ResizeObserver(fitCamera).observe(document.getElementById('stage'));
+const screenOf = (x, z, y = 0) => { const s = new THREE.Vector3(x, y, z).project(camera), r = canvas.getBoundingClientRect(); return { x: r.left + (s.x + 1) / 2 * r.width, y: r.top + (1 - s.y) / 2 * r.height }; };
+
+// ---------- 描く ----------
+const mBase = new THREE.Matrix4(), mOut = new THREE.Matrix4(), qY = new THREE.Quaternion(), vPos = new THREE.Vector3(), vScl = new THREE.Vector3(), UP = new THREE.Vector3(0, 1, 0);
+const kindCols = KINDS.map((k) => new THREE.Color(...k.color));
+function draw() {
+  let n = 0, mk = 0;
+  for (const e of foes) {
+    const s = (e.dying ? Math.max(0, 1 - e.dying / 0.25) : 1) * KINDS[e.kind].size * 0.6;
+    const jump = e.startle > 0 ? Math.max(0, Math.sin(Math.PI * Math.min(1, (0.5 - e.startle) / 0.3))) * 0.16 : 0;
+    const hop = Math.abs(Math.sin(clock * 9 * e.sp + e.ph)) * 0.05 + jump, shake = e.lit && !e.dying ? Math.sin(clock * 45 + e.ph) * 0.012 : 0;
+    if (!e.dying && (e.startle > 0 || e.lit)) {
+      const big = e.startle > 0;
+      dummy.position.set(e.x + (big ? 0 : 0.13), 0.62 * s / 0.6 + hop + (big ? 0.14 : Math.abs(Math.sin(clock * 6 + e.ph)) * 0.04), e.z);
+      dummy.scale.set(big ? 1.1 : 0.7, big ? 2.6 : 1, big ? 1.1 : 0.7); dummy.rotation.set(0, 0, 0); dummy.updateMatrix();
+      markMesh.setColorAt(mk, big ? MARK_Y : MARK_B); markMesh.setMatrixAt(mk++, dummy.matrix);
+    }
+    vPos.set(e.x + shake, hop, e.z); qY.setFromAxisAngle(UP, Math.atan2(e.vx, e.vz)); vScl.setScalar(s); mBase.compose(vPos, qY, vScl);
+    const col = e.lit ? tmpColor.copy(kindCols[e.kind]).lerp(LIT, 0.25 + 0.35 * Math.min(1, e.lit * 1.5)) : kindCols[e.kind];
+    for (const part of bugParts) { mOut.multiplyMatrices(mBase, part.local); part.mesh.setMatrixAt(n, mOut); if (part.body) part.mesh.setColorAt(n, col); }
+    n++;
+  }
+  for (const part of bugParts) { part.mesh.count = n; part.mesh.instanceMatrix.needsUpdate = true; if (part.mesh.instanceColor) part.mesh.instanceColor.needsUpdate = true; }
+  markMesh.count = mk; markMesh.instanceMatrix.needsUpdate = true; if (markMesh.instanceColor) markMesh.instanceColor.needsUpdate = true;
+  let k = 0;
+  for (const a of arrows) { dummy.position.set(a.x, a.y, a.z); dummy.scale.setScalar(1); dummy.lookAt(a.x + (a.dx || 0), a.y + (a.dy || -1), a.z + (a.dz || 0)); dummy.updateMatrix(); arrowMesh.setMatrixAt(k++, dummy.matrix); }
+  arrowMesh.count = k; arrowMesh.instanceMatrix.needsUpdate = true;
+  gateGlow.material.opacity = 0.2 + 0.1 * Math.sin(clock * 2.5);
+  const left = foes.filter((e) => !e.dying).length + toSpawn;
+  statsEl.textContent = `夜 ${Math.min(night, NIGHTS)} / ${NIGHTS}　ゆめ ♥${dream}` + (phase === 'wave' ? `\nのこり ${left}　たおした ${killed}　明かりでびっくり ${litCount}` : '') + (paused ? '\n⏸ 一時停止中（置くことはできます）' : '');
+  for (const c of cands) if (c.el) { const p = screenOf((c.r[0] + c.r[2]) / 2, (c.r[1] + c.r[3]) / 2, 0.6), r = canvas.getBoundingClientRect(); c.el.style.left = `${p.x - r.left}px`; c.el.style.top = `${p.y - r.top}px`; }
+  renderer.render(scene, camera);
+}
+let last = performance.now();
+function frame(now) {
+  const real = Math.min(0.1, (now - last) / 1000); last = now;
+  U.uTime.value += real;
+  let moved = false;
+  for (const k of ['x0', 'z0', 'x1', 'z1']) if (Math.abs(shown[k] - B[k]) > 0.001) { shown[k] += (B[k] - shown[k]) * Math.min(1, real * 3.5); if (Math.abs(shown[k] - B[k]) < 0.01) shown[k] = B[k]; moved = true; }
+  if (moved) { U.uMin.value.set(shown.x0, shown.z0); U.uMax.value.set(shown.x1, shown.z1); buildCurtain(shown); }
+  const mt = expanding ? 6 : 2; if (Math.abs(margin - mt) > 0.01) { margin += (mt - margin) * Math.min(1, real * 4); moved = true; }
+  if (view.yaw !== view.yawTo) { const d = view.yawTo - view.yaw, s = real * 7; view.yaw = Math.abs(d) <= s ? view.yawTo : view.yaw + Math.sign(d) * s; moved = true; }
+  if (moved) fitCamera();
+  plus.forEach((p, i) => { const c = cands[i]; p.visible = expanding && !!c; if (c) { p.position.set((c.r[0] + c.r[2]) / 2, 0.6, (c.r[1] + c.r[3]) / 2); p.scale.setScalar((U.uHover.value === i ? 3.2 : 2.6) + Math.sin(U.uTime.value * 3) * 0.12); } });
+  const aiming = phase === 'wave' && (!!pending || (!!tool && pointerDown) || (!!tool && !!hoverCell && inBoardCell(hoverCell[0], hoverCell[1]) && now - lastAim < 1500));
+  const slow = aiming && P.slow < 1; slowEl.hidden = !slow || paused;
+  let dt = paused ? 0 : real * timeScale * (slow ? P.slow : 1);
+  while (dt > 1e-5) { const h = Math.min(dt, 1 / 40); step(h); dt -= h; }
+  draw(); requestAnimationFrame(frame);
+}
+
+// ---------- さわる操作（置き方は v10 と同じ） ----------
+const ray = new THREE.Raycaster(), ground = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+function groundAt(cx, cy) {
+  const r = canvas.getBoundingClientRect();
+  ray.setFromCamera(new THREE.Vector2(((cx - r.left) / r.width) * 2 - 1, -((cy - r.top) / r.height) * 2 + 1), camera);
+  const p = new THREE.Vector3(); return ray.ray.intersectPlane(ground, p) ? p : null;
+}
+const cellAt = (x, y) => { const g = groundAt(x, y); return g ? [Math.floor(g.x), Math.floor(g.z)] : null; };
+let pointerDown = false, hoverCell = null, pending = null, lastAim = 0, previewKey = '';
+function previewPath(extraCells, extraLight) {
+  const key = JSON.stringify([items.length, extraCells, extraLight, B, gateEdge]);
+  if (key === previewKey) return; previewKey = key; pathDots.count = 0;
+  const b = blockedNodes(extraCells), cost = new Float32Array(GW * GH);
+  for (let j = 0; j < GH; j++) for (let i = 0; i < GW; i++) {
+    const k = j * GW + i; if (b[k]) continue; let lit = lightAmt[k];
+    if (extraLight) lit = Math.max(lit, lightPow(extraLight) * (1 - Math.hypot(nodeX(i) - extraLight.x, nodeZ(j) - extraLight.z) / lightR(extraLight)));
+    cost[k] = 1 + baseNear[k] * 0.6 + lit * P.lightHate;
+  }
+  const d = dijkstra(b, cost), g = gate(); let n = 0;
+  for (const f of [0.2, 0.5, 0.8]) {
+    const t = g.a + (g.b - g.a) * f;
+    let i = ni(g.edge === 'z1' ? t : g.edge === 'x0' ? B.x0 - 0.4 : B.x1 + 0.4), j = nj(g.edge === 'z1' ? B.z1 + 0.4 : t);
+    if (d[j * GW + i] === Infinity) continue;
+    for (let guard = 0; guard < 500 && d[j * GW + i] > 0 && n < 500; guard++) {
+      let best = d[j * GW + i], bi = 0, bj = 0;
+      for (const [di, dj] of NB) { if (!canStep(b, i, j, di, dj)) continue; const v = d[(j + dj) * GW + i + di]; if (v < best) { best = v; bi = di; bj = dj; } }
+      if (!bi && !bj) break; i += bi; j += bj;
+      if (guard % 2 === 0) { dummy.position.set(nodeX(i), 0.06, nodeZ(j)); dummy.rotation.set(-Math.PI / 2, 0, 0); dummy.scale.setScalar(1); dummy.updateMatrix(); pathDots.setMatrixAt(n++, dummy.matrix); }
+    }
+  }
+  dummy.rotation.set(0, 0, 0); pathDots.count = n; pathDots.instanceMatrix.needsUpdate = true;
+}
+function hidePreview() { pathDots.count = 0; previewKey = ''; }
+function showGhost(cell) {
+  hoverCell = cell;
+  for (const g of ghostCells) g.visible = false; ghostRing.visible = false;
+  const show = !!tool && !!cell && !expanding && (phase === 'prep' || phase === 'wave');
+  for (const it of items) if (it.type === 'tower') it.ring.visible = show && tool === 'tower';
+  if (!show) { hidePreview(); return; }
+  lastAim = performance.now();
+  if (tool === 'erase') {
+    hidePreview(); const it = occupantAt(cell[0], cell[1]);
+    (it ? it.cells : [cell]).forEach(([x, z], i) => { const g = ghostCells[i]; g.visible = true; g.position.set(x + 0.5, (it ? (it.type === 'block' ? 0.65 : it.high + 0.08) : 0.05), z + 0.5); g.material.color.set(it ? 0xff5a4a : 0x999999); });
+    return;
+  }
+  const c = canPlace(tool, cell[0], cell[1]);
+  c.cells.forEach(([x, z], i) => { const g = ghostCells[i]; g.visible = true; const pr = propAt(x, z); g.position.set(x + 0.5, (c.high || (pr ? 1 : 0)) + 0.05, z + 0.5); g.material.color.set(c.ok ? 0x5fb878 : 0xff5a4a); });
+  const hi = { high: c.high }, R = tool === 'tower' ? towerRange(hi) : tool === 'light' ? lightR(hi) : 0;
+  if (R) { ghostRing.visible = true; ghostRing.scale.setScalar(R); ghostRing.position.set(cell[0] + 0.5, 0.05, cell[1] + 0.5); }
+  if (c.ok && SHAPES[tool]) previewPath(c.cells, null);
+  else if (c.ok && tool === 'light') previewPath(null, { x: cell[0] + 0.5, z: cell[1] + 0.5, high: c.high });
+  else hidePreview();
+}
+const confirmEl = document.getElementById('confirm');
+const clampCell = (c) => [Math.max(B.x0, Math.min(B.x1 - 1, c[0])), Math.max(B.z0, Math.min(B.z1 - 1, c[1]))];
+const NUDGE = [[1, 0], [-1, 0], [0, 1], [0, -1]], ARROWS = ['→', '↘', '↓', '↙', '←', '↖', '↑', '↗'];
+function setPending(cell) {
+  pending = cell ? { cell } : null; confirmEl.hidden = !pending;
+  showGhost(pending ? pending.cell : null);
+  if (!pending) return;
+  const o = screenOf(cell[0] + 0.5, cell[1] + 0.5);
+  confirmEl.querySelectorAll('[data-n]').forEach((b) => { const [dx, dz] = NUDGE[+b.dataset.n], s = screenOf(cell[0] + 0.5 + dx, cell[1] + 0.5 + dz), a = Math.atan2(s.y - o.y, s.x - o.x); b.textContent = ARROWS[((Math.round(a / (Math.PI / 4)) % 8) + 8) % 8]; b.dataset.ang = a; });
+  [...confirmEl.querySelectorAll('[data-n]')].sort((a, b) => Math.cos(+a.dataset.ang) - Math.cos(+b.dataset.ang)).forEach((b, i) => { b.style.order = i + 1; });
+  document.getElementById('cRot').hidden = !SHAPES[tool];
+  document.getElementById('cOk').disabled = !(tool === 'erase' ? !!occupantAt(cell[0], cell[1]) : canPlace(tool, cell[0], cell[1]).ok);
+}
+function commit(cell) {
+  if (!tool || !cell || !(phase === 'prep' || phase === 'wave')) return false;
+  if (tool === 'erase') { const it = itemAt(cell[0], cell[1]); if (it && it.type === 'prop') { toast('床の物は動かせません'); return false; } if (!it) return false; removeItem(it); return true; }
+  return place(tool, cell[0], cell[1]);
+}
+function cancelPlacing(dropTool) { setPending(null); if (dropTool) { tool = null; updateButtons(); } showGhost(null); }
+confirmEl.querySelectorAll('[data-n]').forEach((b) => { b.onclick = () => { if (!pending) return; const [dx, dz] = NUDGE[+b.dataset.n]; setPending(clampCell([pending.cell[0] + dx, pending.cell[1] + dz])); }; });
+document.getElementById('cOk').onclick = () => { if (pending && commit(pending.cell)) setPending(null); else if (pending) setPending(pending.cell); };
+document.getElementById('cNo').onclick = () => cancelPlacing(false);
+document.getElementById('cRot').onclick = () => { rot = (rot + 1) % 4; if (pending) setPending(pending.cell); };
+window.addEventListener('keydown', (ev) => {
+  const k = ev.key.toLowerCase();
+  if (k === 'escape') cancelPlacing(true);
+  else if (k === 'q') view.yawTo -= Math.PI / 2;
+  else if (k === 'e') view.yawTo += Math.PI / 2;
+  else if (k === 'r') { rot = (rot + 1) % 4; if (pending) setPending(pending.cell); else showGhost(hoverCell); }
+  else if (k === ' ') { ev.preventDefault(); document.getElementById('pause').click(); }
+  else if (k === 'enter' && pending) document.getElementById('cOk').click();
+});
+function panSoThat(g, cx, cy) { const now = groundAt(cx, cy); if (!g || !now) return; view.panX += g.x - now.x; view.panZ += g.z - now.z; fitCamera(); }
+function zoomAt(factor, cx, cy) { if (expanding) return; const g = groundAt(cx, cy); view.zoom *= factor; fitCamera(); panSoThat(g, cx, cy); }
+const touches = new Map(); let camDrag = null, press = null;
+const mid = () => { const [a, b] = [...touches.values()]; return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, d: Math.hypot(a.x - b.x, a.y - b.y) || 1 }; };
+canvas.addEventListener('contextmenu', (ev) => ev.preventDefault());
+canvas.addEventListener('pointerdown', (ev) => {
+  canvas.setPointerCapture(ev.pointerId); touches.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+  const mouse = ev.pointerType === 'mouse';
+  if (expanding) { pointerDown = true; U.uHover.value = candAt(ev.clientX, ev.clientY); return; }
+  if (mouse && ev.button !== 0) { pointerDown = false; camDrag = { g: groundAt(ev.clientX, ev.clientY), x: ev.clientX, y: ev.clientY, moved: false, right: ev.button === 2 }; ev.preventDefault(); return; }
+  if (touches.size === 2) { pointerDown = false; press = null; const m = mid(); camDrag = { g: groundAt(m.x, m.y), d: m.d }; return; }
+  if (camDrag) return;
+  pointerDown = true; press = { x: ev.clientX, y: ev.clientY, drag: false };
+  const c = cellAt(ev.clientX, ev.clientY);
+  if (mouse) showGhost(c); else if (tool && c && inBoardCell(c[0], c[1])) setPending(c);
+});
+canvas.addEventListener('pointermove', (ev) => {
+  if (touches.has(ev.pointerId)) touches.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+  if (expanding) { U.uHover.value = candAt(ev.clientX, ev.clientY); return; }
+  if (camDrag) {
+    if (touches.size >= 2) { const m = mid(); view.zoom *= m.d / camDrag.d; camDrag.d = m.d; fitCamera(); panSoThat(camDrag.g, m.x, m.y); }
+    else if (touches.size === 1 && ev.pointerType === 'mouse') { if (Math.hypot(ev.clientX - camDrag.x, ev.clientY - camDrag.y) > 5) camDrag.moved = true; if (camDrag.moved) panSoThat(camDrag.g, ev.clientX, ev.clientY); }
+    return;
+  }
+  if (ev.pointerType === 'mouse') { showGhost(cellAt(ev.clientX, ev.clientY)); return; }
+  if (!pointerDown || !press || !tool) return;
+  if (Math.hypot(ev.clientX - press.x, ev.clientY - press.y) > 10) press.drag = true;
+  if (press.drag) { const c = cellAt(ev.clientX, ev.clientY - 56); if (c) setPending(clampCell(c)); }
+});
+canvas.addEventListener('pointerup', (ev) => {
+  touches.delete(ev.pointerId);
+  if (expanding) { if (pointerDown) { pointerDown = false; const i = candAt(ev.clientX, ev.clientY); if (i >= 0) pickCand(i); } return; }
+  if (camDrag) { if (touches.size === 0) { if (camDrag.right && !camDrag.moved) cancelPlacing(true); camDrag = null; } return; }
+  if (!pointerDown) return; pointerDown = false;
+  if (ev.pointerType === 'mouse') { const cell = cellAt(ev.clientX, ev.clientY); commit(cell); previewKey = ''; showGhost(cell); }
+  press = null;
+});
+canvas.addEventListener('pointercancel', (ev) => { touches.delete(ev.pointerId); if (touches.size === 0) camDrag = null; pointerDown = false; press = null; });
+canvas.addEventListener('pointerleave', (ev) => { if (ev.pointerType === 'mouse' && !pointerDown) showGhost(null); });
+canvas.addEventListener('wheel', (ev) => { ev.preventDefault(); zoomAt(Math.exp(-ev.deltaY * 0.0015), ev.clientX, ev.clientY); }, { passive: false });
+const ctr = () => { const r = canvas.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; };
+document.getElementById('rotL').onclick = () => { view.yawTo -= Math.PI / 2; };
+document.getElementById('rotR').onclick = () => { view.yawTo += Math.PI / 2; };
+document.getElementById('zoomIn').onclick = () => zoomAt(1.3, ...ctr());
+document.getElementById('zoomOut').onclick = () => zoomAt(1 / 1.3, ...ctr());
+document.getElementById('viewReset').onclick = () => { view.yaw = view.yawTo = 0; view.zoom = 1; view.panX = view.panZ = 0; fitCamera(); };
+
+// ---------- ボタン類 ----------
+const slowEl = document.getElementById('slow'), statsEl = document.getElementById('stats'), toastEl = document.getElementById('toast');
+const toolsEl = document.getElementById('tools'), hintEl = document.getElementById('hint');
+let toastTimer = 0;
+function toast(msg, ms = 1800) { toastEl.textContent = msg; toastEl.classList.add('show'); clearTimeout(toastTimer); toastTimer = setTimeout(() => toastEl.classList.remove('show'), ms); }
+const HINTS = {
+  load: '読み込み中…',
+  prep: '光の内側におもちゃを置いて、夜にそなえます。敵は紫のもやから来て、ふとんのすそを目指します。本やノートの上は高台です。',
+  wave: 'ホコリ虫がやって来ました。夜のあいだも置けます（置く場所を選ぶ間は時間がゆっくりになります）。',
+  expand: 'どこを広げますか？ 光っている所をえらぶと、そこが開きます。次の夜、敵は新しく開いた辺から来ます。',
+  win: '', lose: '',
+};
+function updateButtons() {
+  toolsEl.querySelectorAll('button').forEach((b) => {
+    const k = b.dataset.inv; b.classList.toggle('on', b.dataset.tool === tool);
+    if (k) { b.querySelector('small').textContent = ` ×${inv[k]}`; b.classList.toggle('empty', inv[k] <= 0); }
+  });
+  const st = document.getElementById('start');
+  st.textContent = phase === 'prep' ? `▶ 夜 ${night} をはじめる（敵 ${waveSize(night)}）` : phase === 'wave' ? `夜 ${night} …` : phase === 'expand' ? '広げる場所をえらぶ' : '—';
+  st.disabled = phase !== 'prep';
+  document.getElementById('pause').textContent = paused ? '▶ 再開' : '⏸ 一時停止';
+  document.getElementById('pause').classList.toggle('on', paused);
+  document.getElementById('speed').textContent = `速さ ×${timeScale}`;
+  hintEl.textContent = HINTS[phase];
+}
+for (const [id, label, k] of TOOLS) {
+  const b = document.createElement('button'); b.dataset.tool = id; b.textContent = label; if (k) { b.dataset.inv = k; b.append(document.createElement('small')); }
+  b.onclick = () => { if (id === 'rot') { rot = (rot + 1) % 4; toast('積み木の向きを変えました'); } else tool = tool === id ? null : id; setPending(pending && tool ? pending.cell : null); updateButtons(); };
+  toolsEl.append(b);
+}
+document.getElementById('start').onclick = startNight;
+document.getElementById('pause').onclick = () => { paused = !paused; updateButtons(); };
+document.getElementById('speed').onclick = () => { timeScale = timeScale % 3 + 1; updateButtons(); };
+document.getElementById('again').onclick = () => location.reload();
+const slidersEl = document.getElementById('sliders');
+function buildSliders() {
+  slidersEl.innerHTML = '';
+  for (const [key, label, min, max, stepv] of SLIDERS) {
+    const row = document.createElement('label'); row.className = 'slider';
+    const name = document.createElement('span'); name.textContent = label;
+    const inp = document.createElement('input'); Object.assign(inp, { type: 'range', min, max, step: stepv, value: P[key] });
+    const out = document.createElement('output'); out.textContent = P[key];
+    inp.oninput = () => { P[key] = +inp.value; out.textContent = P[key]; saveTune(); applyTune(key); };
+    row.append(name, inp, out); slidersEl.append(row);
+  }
+}
+function applyTune(key) {
+  for (const it of items) refreshItemLook(it);
+  if (key === 'tilt' || key === 'spin') fitCamera();
+  if (key === 'spawnW') unblock();
+  if (['lightR', 'lightHate', 'spread', 'crowd', 'spawnW', 'highLightR', 'highHate'].includes(key)) rebuildFields();
+  updateButtons();
+}
+document.getElementById('reset').onclick = () => { for (const s of SLIDERS) P[s[0]] = s[5]; saveTune(); buildSliders(); applyTune('spawnW'); fitCamera(); };
+
+// ---------- はじめる（素材が読み込めたら呼ばれる） ----------
+function startGame() {
+  // ホコリ虫を部品ごとにまとめて描く
+  props.dust_bug.updateMatrixWorld(true);
+  const inv0 = new THREE.Matrix4().copy(props.dust_bug.matrixWorld).invert();
+  props.dust_bug.traverse((o) => {
+    if (!o.isMesh) return;
+    const body = o.material.name === 'dust', mat = body ? patch(o.material.clone()) : o.material;
+    if (body) mat.color.setScalar(1).multiplyScalar(0.42);
+    const im = new THREE.InstancedMesh(o.geometry, mat, MAX_E); im.count = 0; im.frustumCulled = false; im.castShadow = body; scene.add(im);
+    bugParts.push({ mesh: im, local: new THREE.Matrix4().multiplyMatrices(inv0, o.matrixWorld), body });
+  });
+  for (const [kind, x0, z0, w, d, o] of PROPS) {
+    const cells = []; for (let z = z0; z < z0 + d; z++) for (let x = x0; x < x0 + w; x++) cells.push([x, z]);
+    const it = { type: 'prop', kind, x0, z0, w, d, o, cells, high: 0 }; items.push(it); buildMesh(it);
+  }
+  grant(GRANT.first); buildSliders(); rebuildFields(); setPhase('prep'); fitCamera();
+  document.body.dataset.ready = '1';
+  requestAnimationFrame(frame);
+}
+window.__tb = { P, B, inv, place, startNight, pickCand, screenOf, get items() { return items; }, get foes() { return foes; }, get cands() { return cands; },
+  get state() { return { night, phase, dream, killed, toSpawn, foes: foes.length, gateEdge }; }, speed(n) { timeScale = n; }, view };
