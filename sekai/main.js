@@ -11,10 +11,13 @@ const TILT = 52, SPIN = 45, FOV = 32; // おためし箱と同じ視点
 const START = { x0: -6, z0: -8, x1: 4, z1: 2 };   // 最初の盤面 10×10。奥の辺（z0）はベッドの前で固定
 const LIMIT = { x0: -10, x1: 8, z1: 10 };          // 18×18 まで広がる
 const STEP = 4;
-const WIN = { z: 3, y: 3.9, s: 0.85 };               // 左の壁の窓
-const MOON_DIR = new THREE.Vector3(1, -1.3, -0.25).normalize(); // 月の光が進む向き（影の向き）
+// 月と窓の光の向きの案（?tsuki=a|b|c）。a＝月は窓の奥側にあり、光は手前（画面の左下）へ流れる
+const TSUKI = { a: { z: 0.5, dir: [1, -2.3, 0.9], flip: false }, b: { z: 3, dir: [1, -2.3, -0.3], flip: true }, c: { z: -1, dir: [1, -1.5, 1.3], flip: false },
+  d: { z: 0.5, dir: [1, -2.3, 0.9], flip: false, noMoon: true } }[['a', 'b', 'c', 'd'].includes(q.get('tsuki')) ? q.get('tsuki') : 'a'];
+const WIN = { z: TSUKI.z, y: 3.9, s: 0.85 };               // 左の壁の窓
+const MOON_DIR = new THREE.Vector3(1, -1.3, 0.25 * Math.sign(TSUKI.dir[2])).normalize(); // 月の光が進む向き（影の向き）
 // 窓の形の光は急な角度で落として、壁ぎわ＝盤面がいちばん広がっても届かない所に置く（盤面の縁を見やすく）
-const PATCH_DIR = new THREE.Vector3(1, -2.3, -0.3).normalize();
+const PATCH_DIR = new THREE.Vector3(...TSUKI.dir).normalize();
 
 // ---------- 暗さの案 ----------
 const MOODS = {
@@ -252,9 +255,11 @@ new GLTFLoader().load('assets/room.glb', (glb) => {
   // 左の壁：窓と洋服だんす（敵の出どころ）
   put('window', -W, WIN.z, HP, { y: WIN.y, s: WIN.s, parent: walls.xn });
   const vt = tex('window_view'); vt.repeat.set(0.89, 1);
+  if (TSUKI.noMoon) vt.repeat.set(0.62, 0.7);   // 月が写らない所だけ切り出す
+  if (TSUKI.flip) { vt.wrapS = THREE.RepeatWrapping; vt.repeat.x = -0.89; vt.offset.x = 0.945; }
   const view = new THREE.Mesh(new THREE.PlaneGeometry(8 * WIN.s, 9 * WIN.s), new THREE.MeshBasicMaterial({ map: vt }));
   view.rotation.y = HP; view.position.set(-W + 0.1, WIN.y + 4.5 * WIN.s, WIN.z); walls.xn.add(view); named.windowView = view.material;
-  halo(-W + 0.5, WIN.y + 5.7, WIN.z - 1.5, 5.5, new THREE.Color(0xdfe8ff).multiplyScalar(0.35), walls.xn);
+  if (!TSUKI.noMoon) halo(-W + 0.5, WIN.y + 5.7, WIN.z + (TSUKI.flip ? 1.5 : -1.5), 5.5, new THREE.Color(0xdfe8ff).multiplyScalar(0.35), walls.xn);
   fput('wardrobe', -W, 10.5, HP, { parent: walls.xn });
   // 奥の壁：ポスター・棚・光る星
   for (const [n, x, w, h] of [['poster_castle', 8, 3.2, 3.2], ['poster_balloon', 12, 2.6, 2.6]]) {
