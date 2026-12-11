@@ -20,10 +20,10 @@ const MOODS = {
     moon: [0.75, 0.95, 1.5], dim: 0.6, tint: [0.74, 0.86, 1.15], exposure: 1.18 },
   moon: { label: '月明かり', hint: '月明かりの青。盤面の外は深い青の影に沈み、窓の形の光が床に落ちます。', bg: 0x070b1c, hemi: [0x9db2ff, 0x232c58, 1.2], key: [0xbfd2ff, 1.3],
     moon: [0.8, 1.0, 1.6], dim: 0.44, tint: [0.64, 0.8, 1.2], exposure: 1.12 },
-  eerie: { label: '不気味', hint: '暗め。盤面の外はほとんど闇で、敵の目だけが光って見えます。', bg: 0x04060f, hemi: [0x7f93e8, 0x141a38, 0.75], key: [0xa9c0ff, 0.9],
-    moon: [0.85, 1.05, 1.7], dim: 0.24, tint: [0.5, 0.66, 1.2], exposure: 1.1 },
+  eerie: { label: '不気味', hint: '盤面の外はほとんど闇で、敵の目だけが光って見えます。盤面の中だけ明るくしています。', bg: 0x04060f, hemi: [0x7f93e8, 0x141a38, 0.75], key: [0xa9c0ff, 0.9],
+    moon: [0.85, 1.05, 1.7], inside: 1.9, dim: 0.24, tint: [0.5, 0.66, 1.2], exposure: 1.1 },
 };
-let mood = MOODS[q.get('mood')] ? q.get('mood') : 'moon';
+let mood = MOODS[q.get('mood')] ? q.get('mood') : 'eerie';
 
 // ---------- three.js の準備 ----------
 const canvas = document.getElementById('view');
@@ -50,14 +50,14 @@ scene.add(hemi, key, key.target, shroomLight);
 // 盤面の外＝まだ開いていない所は暗く沈め、縁にはオーラの光を足す。広げるのは数字を変えるだけ。
 const U = {
   uMin: { value: new THREE.Vector2(START.x0, START.z0) }, uMax: { value: new THREE.Vector2(START.x1, START.z1) },
-  uDim: { value: 0.4 }, uTint: { value: new THREE.Color() }, uTime: { value: 0 }, uGrid: { value: 0 }, uAuraOn: { value: 1 },
+  uDim: { value: 0.4 }, uInside: { value: 1 }, uTint: { value: new THREE.Color() }, uTime: { value: 0 }, uGrid: { value: 0 }, uAuraOn: { value: 1 },
   uAura: { value: new THREE.Color(0xbfeaff) }, uAura2: { value: new THREE.Color(0x8fb0ff) },
   uCand: { value: [new THREE.Vector4(), new THREE.Vector4(), new THREE.Vector4()] }, uCandOn: { value: 0 }, uHover: { value: -1 },
   uSpot: { value: new THREE.Vector4(0, -99, 0, 1) }, uMoonDir: { value: MOON_DIR }, uMoonCol: { value: new THREE.Color() },
   uWin: { value: new THREE.Vector4(WIN.z - 4 * WIN.s, WIN.z + 4 * WIN.s, WIN.y, WIN.y + 9 * WIN.s) }, uWallX: { value: -W },
 };
 const SD_GLSL = `
-uniform vec2 uMin, uMax; uniform float uDim, uTime, uGrid, uAuraOn, uCandOn, uHover, uWallX;
+uniform vec2 uMin, uMax; uniform float uDim, uInside, uTime, uGrid, uAuraOn, uCandOn, uHover, uWallX;
 uniform vec3 uTint, uAura, uAura2, uMoonDir, uMoonCol; uniform vec4 uCand[3], uSpot, uWin;
 float rectSd(vec2 p, vec2 a, vec2 b, float r){ vec2 d=abs(p-(a+b)*0.5)-(b-a)*0.5+r; return length(max(d,0.0))+min(max(d.x,d.y),0.0)-r; }
 float boardSd(vec2 p){ return rectSd(p,uMin,uMax,0.7); }
@@ -74,7 +74,7 @@ function patch(m) {
       .replace('#include <opaque_fragment>', `
       { float sd=boardSd(vWp.xz); float k=smoothstep(-0.3,1.8,sd);
         k*=smoothstep(0.4,1.0,distance(vWp,uSpot.xyz)/uSpot.w);            // 眠る子のまわりは暗くしない
-        vec3 lit=outgoingLight-totalEmissiveRadiance;
+        vec3 lit=(outgoingLight-totalEmissiveRadiance)*mix(uInside,1.0,smoothstep(-0.6,0.6,sd));   // 盤面の中だけ明るく
         // 窓から差す月の光（窓の形のまま床や物に落ちる）
         float t=(vWp.x-uWallX)/uMoonDir.x; vec3 qw=vWp-uMoonDir*t;
         float mn=smoothstep(uWin.x,uWin.x+0.6,qw.z)*smoothstep(uWin.y,uWin.y-0.6,qw.z)*smoothstep(uWin.z,uWin.z+0.6,qw.y)*smoothstep(uWin.w,uWin.w-0.6,qw.y);
@@ -96,7 +96,7 @@ function patch(m) {
         outgoingLight=c+totalEmissiveRadiance; }
       #include <opaque_fragment>`);
   };
-  m.customProgramCacheKey = () => 'board2';
+  m.customProgramCacheKey = () => 'board3';
   return m;
 }
 const std = (c, o = {}) => patch(new THREE.MeshStandardMaterial({ color: c, roughness: 0.85, ...o }));
@@ -289,7 +289,7 @@ function applyMood() {
   scene.background.set(M.bg); renderer.toneMappingExposure = M.exposure;
   hemi.color.set(M.hemi[0]); hemi.groundColor.set(M.hemi[1]); hemi.intensity = M.hemi[2];
   key.color.set(M.key[0]); key.intensity = M.key[1];
-  U.uDim.value = M.dim; U.uTint.value.setRGB(...M.tint); U.uMoonCol.value.setRGB(...M.moon);
+  U.uDim.value = M.dim; U.uInside.value = M.inside || 1; U.uTint.value.setRGB(...M.tint); U.uMoonCol.value.setRGB(...M.moon);
   if (named.windowView) named.windowView.color.setScalar(mood === 'eerie' ? 0.8 : 1);
   setHint();
   for (const b of document.querySelectorAll('#moods button')) b.classList.toggle('on', b.dataset.k === mood);
