@@ -9,11 +9,17 @@ const GW = N * RES, GH = Math.round((Z1 - Z0) * RES);
 const PILLOW = { x: 4, z: 8.95, hw: 1.0 };
 const ER = 0.13;        // 敵の半径
 const MAX_E = 400;
-const FIELDS = 3;       // 道のばらつき用に3通りの「好み」を作る
+const KINDS = [          // 敵の種類：明かりの嫌がり方が違う
+  { name: '臆病', hate: 2.5, size: 0.82, color: 0x8f9bc4 },
+  { name: 'ふつう', hate: 1, size: 1, color: 0x5a5470 },
+  { name: '勇敢', hate: 0.12, size: 1.2, color: 0x7a3b3b },
+];
+const VAR = 3;          // 種類ごとに3通りの性格（個体差）
+const FIELDS = KINDS.length * VAR;
 
 const MODES = [
   { name: '積み木の壁', hint: '積み木を置くと、敵は回り込んで進みます。道を完全にふさぐ置き方はできません。' },
-  { name: '明かり', hint: 'ナイトライトの明るい所を敵は避けます。避けて通れないときは突っ切ります。' },
+  { name: '明かり', hint: '敵は明るい所を嫌います（中心ほど強く）。臆病な子は大回り、勇敢な赤い子は突っ切ります。混んだ道も避けます。' },
   { name: 'お菓子', hint: 'お菓子の近くを通った敵は寄ってきてかじります。食べ尽くすと、また枕へ向かいます。' },
 ];
 const SHAPES = {
@@ -30,12 +36,17 @@ const TOOLSETS = [
 const SLIDERS = [
   ['count', '敵の数', 10, 300, 10, 80],
   ['rate', '湧く勢い(匹/秒)', 2, 40, 1, 10],
+  ['spawnW', '湧く場所の広さ', 0.5, 8, 0.5, 7.5],
   ['speed', '敵の速さ', 0.4, 2.5, 0.1, 1.0],
   ['hp', '敵の体力', 1, 10, 1, 2],
   ['range', '弓の届く範囲', 1, 4, 0.1, 2.2],
   ['fire', '弓の連射(発/秒)', 0.5, 5, 0.5, 2],
   ['lightR', '明かりの範囲', 0.6, 2.5, 0.1, 1.2],
-  ['lightHate', '明かりの嫌がり度', 1, 20, 1, 8],
+  ['lightHate', '明かりの嫌がり度', 0, 20, 1, 8],
+  ['spread', '個体差の幅', 0, 2, 0.1, 0.8],
+  ['timid', '臆病な子(%)', 0, 100, 5, 30],
+  ['brave', '勇敢な子(%)', 0, 100, 5, 20],
+  ['crowd', '混雑の嫌がり度', 0, 5, 0.25, 1.5],
   ['candyR', 'お菓子の匂う範囲', 1, 5, 0.1, 2.5],
   ['candyHp', 'お菓子の量', 10, 400, 10, 150],
 ];
@@ -96,6 +107,13 @@ for (let i = 0; i < 3; i++) {
 }
 const ringGeo = new THREE.RingGeometry(0.97, 1, 48);
 const discGeo = new THREE.CircleGeometry(1, 48);
+const glowTex = (() => { // 中心が濃く、ふちへ薄くなる明かり
+  const c = document.createElement('canvas'); c.width = c.height = 128;
+  const g = c.getContext('2d'), gr = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+  gr.addColorStop(0, 'rgba(255,240,150,0.95)'); gr.addColorStop(0.5, 'rgba(255,233,138,0.5)'); gr.addColorStop(1, 'rgba(255,233,138,0.04)');
+  g.fillStyle = gr; g.fillRect(0, 0, 128, 128);
+  return new THREE.CanvasTexture(c);
+})();
 function makeRing(color, opacity) {
   const m = new THREE.Mesh(ringGeo, flat(color, opacity));
   m.rotation.x = -Math.PI / 2; return m;
@@ -104,7 +122,8 @@ const ghostRing = makeRing(0xffffff, 0.9); ghostRing.visible = false; scene.add(
 
 // 敵（まとめて描く）
 const dummy = new THREE.Object3D();
-const bodyMesh = new THREE.InstancedMesh(new THREE.SphereGeometry(ER * 1.15, 10, 8), lam(0x5a5470), MAX_E);
+const bodyMesh = new THREE.InstancedMesh(new THREE.SphereGeometry(ER * 1.15, 10, 8), lam(0xffffff), MAX_E);
+const KIND_COLORS = KINDS.map((k) => new THREE.Color(k.color));
 const eyeMesh = new THREE.InstancedMesh(new THREE.SphereGeometry(0.035, 6, 5), new THREE.MeshBasicMaterial({ color: 0xffffff }), MAX_E * 2);
 const arrowMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(0.04, 0.04, 0.3), new THREE.MeshBasicMaterial({ color: 0xfff2b0 }), 300);
 for (const m of [bodyMesh, eyeMesh, arrowMesh]) { m.count = 0; m.frustumCulled = false; scene.add(m); }
@@ -135,7 +154,7 @@ function buildMesh(it) {
   } else if (it.type === 'light') {
     g.add(part(G.cyl, lam(0xf7f3ea), 0.16, 0.12, 0.16, 0.06));
     g.add(part(G.sph, new THREE.MeshBasicMaterial({ color: 0xfff2a8 }), 0.17, 0.17, 0.17, 0.26));
-    it.disc = new THREE.Mesh(discGeo, flat(0xffe98a, 0.42)); it.disc.rotation.x = -Math.PI / 2; it.disc.position.y = 0.015; g.add(it.disc);
+    it.disc = new THREE.Mesh(discGeo, new THREE.MeshBasicMaterial({ map: glowTex, transparent: true, depthWrite: false })); it.disc.rotation.x = -Math.PI / 2; it.disc.position.y = 0.015; g.add(it.disc);
     g.position.set(cx + 0.5, 0, cz + 0.5);
   } else if (it.type === 'candy') {
     it.body = new THREE.Group();
@@ -210,29 +229,47 @@ function pathStillOpen(extraCells) {
 function wobble(x, z, s) {
   return Math.sin(x * 1.7 + s * 2.1) * Math.cos(z * 1.3 + s * 3.7) + Math.sin((x + z) * 0.9 + s * 5.3) * 0.6;
 }
+let baseB = null, baseNear = null, lightAmt = null, dens = new Float32Array(GW * GH), fieldTurn = 0, fieldClock = 0;
+function buildField(f) {
+  const kind = KINDS[(f / VAR) | 0], personal = Math.exp(P.spread * ((f % VAR) - 1));
+  const hate = P.lightHate * kind.hate * personal, crowd = mode === 1 ? P.crowd * 0.5 : 0;
+  const cost = new Float32Array(GW * GH);
+  for (let j = 0; j < GH; j++) for (let i = 0; i < GW; i++) {
+    const k = j * GW + i;
+    cost[k] = 1 + 0.35 * (wobble(nodeX(i), nodeZ(j), f + 1) * 0.5 + 0.8) + baseNear[k] * 0.6 + lightAmt[k] * hate + dens[k] * crowd;
+  }
+  fields[f] = dijkstra(baseB, cost);
+}
 function rebuildFields() {
-  const b = blockedNodes();
+  const b = baseB = blockedNodes();
   solid.fill(0);
   if (mode === 0) for (const it of items) if (it.type === 'block' && it.mode === 0) for (const [x, z] of it.cells) solid[z * N + x] = 1;
   const lights = mode === 1 ? items.filter((it) => it.type === 'light') : [];
-  fields = [];
-  for (let f = 0; f < FIELDS; f++) {
-    const cost = new Float32Array(GW * GH);
-    for (let j = 0; j < GH; j++) for (let i = 0; i < GW; i++) {
-      const x = nodeX(i), z = nodeZ(j);
-      let c = 1 + 0.35 * (wobble(x, z, f + 1) * 0.5 + 0.8);
-      // 壁ぎわは少し歩きにくい（べったり張り付かない）
-      let near = 0;
-      for (const [di, dj] of NB) { const ni = i + di, nj = j + dj; if (ni >= 0 && nj >= 0 && ni < GW && nj < GH && b[nj * GW + ni]) near = 1; }
-      c += near * 0.6;
-      for (const L of lights) {
-        const dd = Math.hypot(x - cx0(L), z - cz0(L));
-        if (dd < P.lightR) c += P.lightHate;
-      }
-      cost[j * GW + i] = c;
-    }
-    fields.push(dijkstra(b, cost));
+  baseNear = new Uint8Array(GW * GH); lightAmt = new Float32Array(GW * GH);
+  for (let j = 0; j < GH; j++) for (let i = 0; i < GW; i++) {
+    const x = nodeX(i), z = nodeZ(j), k = j * GW + i;
+    // 壁ぎわは少し歩きにくい（べったり張り付かない）
+    for (const [di, dj] of NB) { const ni = i + di, nj = j + dj; if (ni >= 0 && nj >= 0 && ni < GW && nj < GH && b[nj * GW + ni]) baseNear[k] = 1; }
+    // 明るさ：中心が1、ふちで0。重なった所はいちばん明るい方
+    for (const L of lights) { const v = 1 - Math.hypot(x - cx0(L), z - cz0(L)) / P.lightR; if (v > lightAmt[k]) lightAmt[k] = v; }
   }
+  if (mode !== 1) dens.fill(0);
+  for (let f = 0; f < FIELDS; f++) buildField(f);
+}
+// 明かり方式では、混み具合を見ながら少しずつ道を選び直す（空いた道へ分散する）
+function refreshCrowd(dt) {
+  if (mode !== 1 || !enemies.length) return;
+  fieldClock += dt; if (fieldClock < 0.12) return; fieldClock = 0;
+  dens.fill(0);
+  if (P.crowd > 0) for (const e of enemies) {
+    if (e.dying) continue;
+    const ci = Math.floor(e.x * RES), cj = Math.floor((e.z - Z0) * RES);
+    for (let j = cj - 2; j <= cj + 2; j++) for (let i = ci - 2; i <= ci + 2; i++) {
+      if (i < 0 || j < 0 || i >= GW || j >= GH) continue;
+      const w = 1 - Math.hypot(nodeX(i) - e.x, nodeZ(j) - e.z) / 0.55; if (w > 0) dens[j * GW + i] += w;
+    }
+  }
+  for (let n = 0; n < 3; n++) { buildField(fieldTurn); fieldTurn = (fieldTurn + 1) % FIELDS; }
 }
 
 // ---------- 置く・消す ----------
@@ -275,9 +312,11 @@ function removeItem(it) {
 function spawnEnemy() {
   if (enemies.length >= MAX_E) return;
   const a = Math.random() * 6.28;
+  const r = Math.random() * 100, kind = r < P.timid ? 0 : r < P.timid + P.brave ? 2 : 1;
   enemies.push({
-    x: 0.4 + Math.random() * (N - 0.8), z: Z0 + 0.2 + Math.random() * 0.5, vx: 0, vz: 0.5,
-    hp: P.hp, incoming: 0, f: (Math.random() * FIELDS) | 0, ph: a, sp: 0.8 + Math.random() * 0.4, dying: 0, eat: null,
+    kind,
+    x: Math.max(0.2, Math.min(N - 0.2, N / 2 + (Math.random() - 0.5) * P.spawnW)), z: Z0 + 0.2 + Math.random() * 0.5, vx: 0, vz: 0.5,
+    hp: P.hp, incoming: 0, f: kind * VAR + ((Math.random() * VAR) | 0), ph: a, sp: 0.8 + Math.random() * 0.4, dying: 0, eat: null,
   });
 }
 function fieldDir(e) {
@@ -410,7 +449,7 @@ function step(dt) {
     spawnAcc += dt * P.rate;
     while (spawnAcc >= 1 && toSpawn > 0) { spawnAcc--; toSpawn--; spawnEnemy(); }
   }
-  stepEnemies(dt); stepTowers(dt);
+  refreshCrowd(dt); stepEnemies(dt); stepTowers(dt);
   if (running && toSpawn === 0 && enemies.length === 0) {
     running = false; updateButtons();
     toast(`おわり：たおした ${killed} ／ 枕に届いた ${reached}`, 4000);
@@ -419,17 +458,17 @@ function step(dt) {
 function draw() {
   let n = 0, m = 0;
   for (const e of enemies) {
-    const s = e.dying ? Math.max(0, 1 - e.dying / 0.25) : 1;
+    const s = (e.dying ? Math.max(0, 1 - e.dying / 0.25) : 1) * KINDS[e.kind].size;
     const hop = Math.abs(Math.sin(clock * 9 * e.sp + e.ph)) * 0.05;
     dummy.position.set(e.x, ER * 0.9 + hop, e.z); dummy.scale.set(s, s * 0.85, s); dummy.rotation.set(0, 0, 0); dummy.updateMatrix();
-    bodyMesh.setMatrixAt(n++, dummy.matrix);
-    const l = Math.hypot(e.vx, e.vz) || 1, fx = e.vx / l, fz = e.vz / l;
+    bodyMesh.setColorAt(n, KIND_COLORS[e.kind]); bodyMesh.setMatrixAt(n++, dummy.matrix);
+    const l = Math.hypot(e.vx, e.vz) || 1, fx = e.vx / l * s, fz = e.vz / l * s;
     for (const side of [-1, 1]) {
-      dummy.position.set(e.x + fx * ER * 0.85 - fz * side * 0.06, ER * 1.25 + hop, e.z + fz * ER * 0.85 + fx * side * 0.06);
+      dummy.position.set(e.x + fx * ER * 0.85 - fz * side * 0.06, ER * (0.9 + 0.35 * KINDS[e.kind].size) + hop, e.z + fz * ER * 0.85 + fx * side * 0.06);
       dummy.scale.setScalar(s); dummy.updateMatrix(); eyeMesh.setMatrixAt(m++, dummy.matrix);
     }
   }
-  bodyMesh.count = n; eyeMesh.count = m; bodyMesh.instanceMatrix.needsUpdate = true; eyeMesh.instanceMatrix.needsUpdate = true;
+  bodyMesh.count = n; eyeMesh.count = m; bodyMesh.instanceMatrix.needsUpdate = true; if (bodyMesh.instanceColor) bodyMesh.instanceColor.needsUpdate = true; eyeMesh.instanceMatrix.needsUpdate = true;
   let k = 0;
   for (const a of arrows) {
     dummy.position.set(a.x, a.y, a.z); dummy.scale.setScalar(1);
@@ -558,7 +597,7 @@ function buildSliders() {
       P[key] = +inp.value; out.textContent = P[key];
       if (key === 'candyHp') for (const it of items) if (it.type === 'candy' && !running) it.hp = P.candyHp;
       for (const it of items) refreshItemLook(it);
-      if (key === 'lightR' || key === 'lightHate') rebuildFields();
+      if (['lightR', 'lightHate', 'spread', 'crowd'].includes(key)) rebuildFields();
     };
     row.append(name, inp, out); slidersEl.appendChild(row);
   }
