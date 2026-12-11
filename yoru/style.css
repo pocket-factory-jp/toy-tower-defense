@@ -78,3 +78,7 @@ html, body { background: #04060f; }
   #tools button small { display: block; }
   #lmode button { padding-left: 4px; padding-right: 4px; }
 }
+
+/* スマホ（指で操作しているとき）：回転・拡大縮小・1マス移動のボタンは出さない */
+body.touch #rotL, body.touch #rotR, body.touch #zoomIn, body.touch #zoomOut, body.touch #confirm [data-n] { display: none; }
+#hint:empty { display: none; }

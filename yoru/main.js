@@ -309,7 +309,8 @@ const LIGHT_MODES = [
   ['avoid', 'よける', '虫は明かりを嫌って、よけて通ります（v1と同じ）。'],
   ['none', 'なし', '明かりを使わない遊び方です。'],
 ];
-const GATE_NAME = { z1: '手前', x0: '左', x1: '右' };
+const TWO_GATES_FROM = 4;        // この夜から入り口が2か所になる
+const BLOCK_H = 0.6, BLOCK_TOP_FEE = 4, NOBUILD = 3.2, TWIST = 1;
 // 床に置いてある物：[モデル, 左上のマスx, z, 幅, 奥行, {s:縮尺, ry:向き, top:上に置ける高さ}]
 const PROPS = [
   // 最初の10×10
@@ -331,7 +332,7 @@ const SLIDERS = [
   ['tilt', '視点の傾き(度)', 0, 70, 1, 52], ['spin', '視点の回転(度)', 0, 90, 5, 45], ['slow', '置くときの時間の速さ', 0.1, 1, 0.1, 0.3],
   ['count', '夜1の敵の数', 10, 150, 5, 40], ['countAdd', '夜ごとに増える数', 0, 60, 5, 30], ['rate', '湧く勢い(匹/秒)', 1, 20, 1, 4],
   ['spawnW', '湧き口の広さ', 1, 8, 0.5, 4], ['speed', '敵の速さ', 0.2, 2.5, 0.05, 0.6], ['hp', '敵の体力', 1, 10, 1, 3],
-  ['startShards', '最初のかけら', 20, 200, 5, 70], ['weakSpeed', '弱らせる：速さ×', 0.2, 1, 0.1, 0.6], ['weakDmg', '弱らせる：矢の効き×', 1, 3, 0.25, 1.5], ['miss', '暴く：暗がりで外れる(%)', 0, 100, 5, 50],
+  ['startShards', '最初のかけら', 20, 200, 5, 70], ['fastPct', '速い虫の割合(%)', 0, 80, 5, 25], ['bossHp', 'ボスの体力', 20, 400, 10, 160], ['weakSpeed', '弱らせる：速さ×', 0.2, 1, 0.1, 0.6], ['weakDmg', '弱らせる：矢の効き×', 1, 3, 0.25, 1.5], ['miss', '暴く：暗がりで外れる(%)', 0, 100, 5, 50],
   ['range', '弓の届く範囲', 1, 4, 0.1, 2.2], ['fire', '弓の連射(発/秒)', 0.5, 5, 0.5, 2], ['highRange', '高台 弓の射程×', 1, 2, 0.1, 1.4], ['highDmg', '高台 弓の威力×', 0.2, 1, 0.1, 0.5],
   ['lightR', '明かりの範囲', 0.6, 2.5, 0.1, 1.9], ['lightHate', '明かりの嫌がり度', 0, 20, 1, 11], ['highLightR', '高台 明かり範囲×', 1, 2, 0.1, 1.5], ['highHate', '高台 明かり強さ×', 0.2, 1, 0.1, 0.5],
   ['spread', '個体差の幅', 0, 2, 0.1, 0.8], ['timid', '臆病な子(%)', 0, 100, 5, 40], ['brave', '勇敢な子(%)', 0, 100, 5, 10], ['crowd', '混雑の嫌がり度', 0, 5, 0.25, 1.5],
@@ -344,6 +345,7 @@ const saveTune = () => { try { localStorage.setItem(SAVE_KEY, JSON.stringify(P))
 
 // ---------- 状態 ----------
 const B = { ...START };                          // いまの盤面（マス単位）
+let prevEdge = null;
 let gateEdge = 'z1';                             // 湧き口のある辺。広げるたびに新しい辺へ移る
 let night = 1, phase = 'load', dream = DREAM_MAX; // phase: load / prep / wave / expand / win / lose
 let shards = 0, missCount = 0, uiDirty = false, waveClock = 0;
@@ -369,14 +371,16 @@ const glowTex = (() => { const c = document.createElement('canvas'); c.width = c
 const arrowMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(0.05, 0.05, 0.34), new THREE.MeshBasicMaterial({ color: 0xfff2b0 }), 300);
 const markMesh = new THREE.InstancedMesh(new THREE.SphereGeometry(0.05, 8, 6), new THREE.MeshBasicMaterial({ color: 0xffffff }), MAX_E);
 const MARK_Y = new THREE.Color(0xffd23a), MARK_B = new THREE.Color(0x8fd8ff), LIT = new THREE.Color(2.2, 1.9, 1.0);
-const pathDots = new THREE.InstancedMesh(new THREE.CircleGeometry(0.09, 10), flat(0xffffff, 0.9), 500);
-const routeDots = new THREE.InstancedMesh(new THREE.CircleGeometry(0.075, 10), flat(0xe6d4ff, 0.3), 500);   // いまの通り道（いつも薄く見せる）
+const pathDots = new THREE.InstancedMesh(new THREE.CircleGeometry(0.09, 10), flat(0xffffff, 0.9), 900);
+const pulseMesh = new THREE.InstancedMesh(new THREE.CircleGeometry(0.15, 12), flat(0xfff3c4, 0.95), 80);
+let routePaths = [], pulseT = 0;
+const routeDots = new THREE.InstancedMesh(new THREE.CircleGeometry(0.075, 10), flat(0xe6d4ff, 0.3), 900);   // いまの通り道（いつも薄く見せる）
 const hpMesh = new THREE.InstancedMesh(new THREE.SphereGeometry(0.04, 8, 6), new THREE.MeshBasicMaterial({ color: 0xff6a6a }), MAX_E * 5);
-const SHADOW = new THREE.Color(0.02, 0.02, 0.04);
+const SHADOW = new THREE.Color(0.02, 0.02, 0.04), FASTCOL = new THREE.Color(1.9, 1.7, 0.45);
 // 湧き口の矢印（内側へ流れる）
 const chevGeo = new THREE.BufferGeometry(); chevGeo.setAttribute('position', new THREE.Float32BufferAttribute([0.38, 0, 0, -0.22, 0, 0.42, -0.02, 0, 0, 0.38, 0, 0, -0.02, 0, 0, -0.22, 0, -0.42], 3));
 const chevMat = new THREE.MeshBasicMaterial({ color: 0xff8be0, transparent: true, opacity: 0.9, depthWrite: false, side: THREE.DoubleSide });
-const chevrons = new THREE.Group(); for (let i = 0; i < 9; i++) { const m = new THREE.Mesh(chevGeo, chevMat); m.renderOrder = 8; chevrons.add(m); } scene.add(chevrons);
+const chevrons = new THREE.Group(); for (let i = 0; i < 18; i++) { const m = new THREE.Mesh(chevGeo, chevMat); m.renderOrder = 8; chevrons.add(m); } scene.add(chevrons);
 // 守れている範囲（置くときだけ、色でうっすら見せる）
 const COVER_PX = 16, coverCv = document.createElement('canvas'); coverCv.width = (GX1 - GX0) * COVER_PX; coverCv.height = (GZ1 - GZ0) * COVER_PX;
 const coverTex = new THREE.CanvasTexture(coverCv);
@@ -388,8 +392,9 @@ function refreshCover() {
   for (const it of items) if (it.type === 'tower') { g.beginPath(); g.arc((cx0(it) - GX0) * COVER_PX, (cz0(it) - GZ0) * COVER_PX, towerRange(it) * COVER_PX, 0, 7); g.fill(); }
   g.restore(); coverTex.needsUpdate = true;
 }
-for (const m of [arrowMesh, markMesh, pathDots, routeDots, hpMesh]) { m.count = 0; m.frustumCulled = false; m.renderOrder = 8; scene.add(m); }
-const gateGlow = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), flat(0xc070ff, 0.4)); gateGlow.rotation.x = -Math.PI / 2; gateGlow.renderOrder = 6; scene.add(gateGlow);
+for (const m of [arrowMesh, markMesh, pathDots, routeDots, hpMesh, pulseMesh]) { m.count = 0; m.frustumCulled = false; m.renderOrder = 8; scene.add(m); }
+const gateGlows = [0, 1].map(() => { const m = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), flat(0xc070ff, 0.4)); m.rotation.x = -Math.PI / 2; m.renderOrder = 6; scene.add(m); return m; });
+const zoneMesh = new THREE.Mesh(new THREE.CircleGeometry(NOBUILD, 40, Math.PI, Math.PI), flat(0xff9ec4, 0.08)); zoneMesh.rotation.x = -Math.PI / 2; zoneMesh.renderOrder = 5; scene.add(zoneMesh);
 let bugParts = [];   // 敵（ホコリ虫）をまとめて描くための部品
 
 const BLOCK_COLORS = [0xe8615a, 0xf4b942, 0x5fb878, 0x4f9dde, 0xb07cd8];
@@ -437,23 +442,31 @@ const isActive = (it) => it.type !== 'prop' || it.cells.every(([x, z]) => inBoar
 const isSolid = (it) => (it.type === 'prop' || it.type === 'block') && isActive(it);
 
 // ---------- 湧き口と、通れる場所 ----------
-function gate() { // { edge, a, b }：辺に沿った範囲。ベッドからいちばん遠い側に置く
+function gateOn(edge, alt) { // { edge, a, b }：辺に沿った範囲。ベッドからいちばん遠い側に置く
   const w = P.spawnW;
-  if (gateEdge === 'z1') { const a = B.x0 + 0.5, b = Math.min(B.x1 - 0.5, a + w); return { edge: 'z1', a, b }; }
-  const b = B.z1 - 0.5, a = Math.max(B.z0 + 0.5, b - w); return { edge: gateEdge, a, b };
+  if (edge === 'z1') { if (alt) { const b = B.x1 - 0.5, a = Math.max(B.x0 + 0.5, b - w); return { edge, a, b }; } const a = B.x0 + 0.5, b = Math.min(B.x1 - 0.5, a + w); return { edge, a, b }; }
+  const b = B.z1 - 0.5, a = Math.max(B.z0 + 0.5, b - w); return { edge, a, b };
 }
+function gates() { // 後半の夜は入り口が2か所（新しく開いた辺と、もう1つ離れた所）
+  if (night < TWO_GATES_FROM) return [gateOn(gateEdge, false)];
+  const second = prevEdge && prevEdge !== gateEdge ? prevEdge : 'z1';
+  if (second === gateEdge) return [gateOn('z1', false), gateOn('z1', true)];
+  return [gateOn(gateEdge, gateEdge === 'z1' && second === 'x0'), gateOn(second, second === 'z1' && gateEdge === 'x0')];
+}
+const gatePos = (g, t, d) => (g.edge === 'z1' ? [t, B.z1 + d] : g.edge === 'x0' ? [B.x0 - d, t] : [B.x1 + d, t]);
+const noBuild = (cx, cz) => Math.hypot(cx + 0.5 - GOAL.x, cz + 0.5 - B.z0) < NOBUILD;   // 枕のまわりには置けない
 function inGate(x, z, g) {
   if (g.edge === 'z1') return z >= B.z1 && z < B.z1 + 1 && x > g.a && x < g.b;
   if (g.edge === 'x0') return x < B.x0 && x > B.x0 - 1 && z > g.a && z < g.b;
   return x >= B.x1 && x < B.x1 + 1 && z > g.a && z < g.b;
 }
 const inGoal = (x, z) => z < B.z0 && z > B.z0 - 1.5 && Math.abs(x - GOAL.x) < GOAL.hw;
-const passable = (x, z, g) => (x > B.x0 && x < B.x1 && z > B.z0 && z < B.z1) || inGoal(x, z) || inGate(x, z, g);
+const passable = (x, z, gs) => (x > B.x0 && x < B.x1 && z > B.z0 && z < B.z1) || inGoal(x, z) || gs.some((g) => inGate(x, z, g));
 const nodeX = (i) => GX0 + (i + 0.5) / RES, nodeZ = (j) => GZ0 + (j + 0.5) / RES;
 const ni = (x) => Math.min(GW - 1, Math.max(0, Math.floor((x - GX0) * RES))), nj = (z) => Math.min(GH - 1, Math.max(0, Math.floor((z - GZ0) * RES)));
 const cellIdx = (cx, cz) => (cz - GZ0) * CW + (cx - GX0);
 function blockedNodes(extraCells) {
-  const b = new Uint8Array(GW * GH), g = gate();
+  const b = new Uint8Array(GW * GH), g = gates();
   for (let j = 0; j < GH; j++) for (let i = 0; i < GW; i++) if (!passable(nodeX(i), nodeZ(j), g)) b[j * GW + i] = 1;
   const mark = (cx, cz) => { for (let j = 0; j < RES; j++) for (let i = 0; i < RES; i++) b[((cz - GZ0) * RES + j) * GW + (cx - GX0) * RES + i] = 1; };
   for (const it of items) if (isSolid(it)) for (const [x, z] of it.cells) mark(x, z);
@@ -492,6 +505,7 @@ function pathStillOpen(extraCells) {
   return true;
 }
 const wobble = (x, z, s) => Math.sin(x * 1.7 + s * 2.1) * Math.cos(z * 1.3 + s * 3.7) + Math.sin((x + z) * 0.9 + s * 5.3) * 0.6;
+let bossField = null;
 let baseB = null, baseNear = null, lightAmt = new Float32Array(GW * GH), dens = new Float32Array(GW * GH), fieldTurn = 0, fieldClock = 0;
 function buildField(f) {
   const kind = KINDS[(f / VAR) | 0], hate = hateOn() * P.lightHate * kind.hate * Math.exp(P.spread * ((f % VAR) - 1)), crowd = P.crowd * 0.5;
@@ -515,9 +529,14 @@ function rebuildFields() {
   }
   for (let f = 0; f < FIELDS; f++) buildField(f);
   // 湧き口のしるし（暗がりの紫のもや）
-  const g = gate(), mid = (g.a + g.b) / 2, len = g.b - g.a;
-  if (g.edge === 'z1') { gateGlow.scale.set(len, 1.6, 1); gateGlow.position.set(mid, 0.04, B.z1 + 0.6); }
-  else { gateGlow.scale.set(1.6, len, 1); gateGlow.position.set(g.edge === 'x0' ? B.x0 - 0.6 : B.x1 + 0.6, 0.04, mid); }
+  const gs = gates();
+  gateGlows.forEach((gl, i) => {
+    const g = gs[i]; gl.userData.on = !!g; if (!g) return; const mid = (g.a + g.b) / 2, len = g.b - g.a;
+    if (g.edge === 'z1') { gl.scale.set(len, 1.6, 1); gl.position.set(mid, 0.04, B.z1 + 0.6); }
+    else { gl.scale.set(1.6, len, 1); gl.position.set(g.edge === 'x0' ? B.x0 - 0.6 : B.x1 + 0.6, 0.04, mid); }
+  });
+  zoneMesh.position.set(GOAL.x, 0.032, B.z0);
+  { const bb = blockedNodes(); for (const it of items) if (it.type === 'block') for (const [x, z] of it.cells) for (let j = 0; j < RES; j++) for (let i = 0; i < RES; i++) bb[((z - GZ0) * RES + j) * GW + (x - GX0) * RES + i] = 0; bossField = dijkstra(bb, ONES); }
   trace(null, null, routeDots); refreshCover();
 }
 function refreshCrowd(dt) { // 混み具合を見ながら少しずつ道を選び直す
@@ -538,33 +557,36 @@ function refreshCrowd(dt) { // 混み具合を見ながら少しずつ道を選�
 // ---------- 置く・消す ----------
 const covers = (it, cx, cz) => it.cells.some(([x, z]) => x === cx && z === cz);
 const propAt = (cx, cz) => items.find((it) => it.type === 'prop' && isActive(it) && covers(it, cx, cz));
-const occupantAt = (cx, cz) => items.find((it) => it.type !== 'prop' && covers(it, cx, cz));
+const occupantAt = (cx, cz) => items.find((it) => it.type !== 'prop' && it.type !== 'block' && covers(it, cx, cz)) || items.find((it) => it.type === 'block' && covers(it, cx, cz));   // 積み木の上に何かあれば、そちらが先
 const itemAt = (cx, cz) => occupantAt(cx, cz) || propAt(cx, cz);
 function cellsFor(t, cx, cz) {
   if (!SHAPES[t]) return [[cx, cz]];
   return SHAPES[t].map(([x, z]) => { for (let r = 0; r < rot; r++) [x, z] = [-z, x]; return [cx + x, cz + z]; });
 }
 function canPlace(t, cx, cz) {
-  const cells = cellsFor(t, cx, cz);
+  const cells = cellsFor(t, cx, cz); let high = 0, onBlock = false;
   if (t === 'light' && lightMode === 'none') return { ok: false, cells, why: '明かり「なし」の設定です' };
-  if (shards < costOf(t)) return { ok: false, cells, why: `ゆめのかけらが足りません（✦${costOf(t)}）` };
   for (const [x, z] of cells) {
     if (!inBoardCell(x, z)) return { ok: false, cells, why: '光の内側にだけ置けます' };
-    if (occupantAt(x, z)) return { ok: false, cells, why: 'そこにはもう置いてあります' };
+    if (noBuild(x, z)) return { ok: false, cells, why: 'ねむっている子のそばには置けません' };
+    const oc = occupantAt(x, z);
+    if (oc) { if (oc.type === 'block' && !SHAPES[t]) { high = BLOCK_H; onBlock = true; continue; } return { ok: false, cells, why: 'そこにはもう置いてあります' }; }
     const pr = propAt(x, z);
     if (pr) {
       if (!pr.o.top) return { ok: false, cells, why: 'その上には置けません' };
       if (SHAPES[t]) return { ok: false, cells, why: '高台に置けるのは弓くま・大砲ロボ・明かりだけです' };
-      return { ok: true, cells, high: pr.o.top };
+      high = pr.o.top;
     }
   }
+  const cost = costOf(t) + (onBlock ? BLOCK_TOP_FEE : 0);   // 積み木の上は少し割高（本やノートの高台はそのまま）
+  if (shards < cost) return { ok: false, cells, high, why: `ゆめのかけらが足りません（✦${cost}）` };
   if (SHAPES[t] && !pathStillOpen(cells)) return { ok: false, cells, why: '道を完全にはふさげません' };
-  return { ok: true, cells };
+  return { ok: true, cells, high, onBlock, cost };
 }
 function place(t, cx, cz) {
   const c = canPlace(t, cx, cz);
   if (!c.ok) { toast(c.why); return false; }
-  const it = { cells: c.cells, high: c.high || 0, paid: costOf(t) };
+  const it = { cells: c.cells, high: c.high || 0, paid: c.cost, onBlock: !!c.onBlock };
   if (t === 'tower' || t === 'cannon') Object.assign(it, { type: 'tower', kind: t === 'cannon' ? 'cannon' : 'bow', cool: 0 });
   else if (t === 'light') it.type = 'light';
   else Object.assign(it, { type: 'block', color: nextColor++ });
@@ -574,24 +596,47 @@ function place(t, cx, cz) {
 function removeItem(it) { scene.remove(it.mesh); items = items.filter((x) => x !== it); shards += it.paid || 0; rebuildFields(); updateButtons(); }
 function unblock() { // 道がふさがっていたら、積み木を新しい順に手持ちへ戻す
   let moved = 0;
-  while (!pathStillOpen()) { const b = items.filter((it) => it.type === 'block').pop(); if (!b) break; scene.remove(b.mesh); items = items.filter((it) => it !== b); shards += b.paid || 0; moved++; }
+  while (!pathStillOpen()) { const b = items.filter((it) => it.type === 'block').pop(); if (!b) break; scene.remove(b.mesh); items = items.filter((it) => it !== b); dropToys(b); shards += b.paid || 0; moved++; }
   if (moved) toast('道をふさぐ積み木を片づけて、かけらを戻しました');
 }
 
+function dropToys(b) { // 積み木がなくなったら、上のおもちゃは床に降りる
+  for (const it of items) if (it.onBlock && b.cells.some(([x, z]) => covers(it, x, z))) { it.onBlock = false; it.high = 0; scene.remove(it.mesh); buildMesh(it); }
+}
+function suck(blocks) { // 掃除機が積み木を吸いこむ
+  for (const b of blocks) { scene.remove(b.mesh); items = items.filter((it) => it !== b); dropToys(b); boom = { x: b.cells[0][0] + 0.5, z: b.cells[0][1] + 0.5, t: 0.25 }; }
+  rebuildFields(); uiDirty = true;
+}
+function makeVacuum() {
+  const g = new THREE.Group(), red = std(0xd0483e, { roughness: 0.45 }), dark = std(0x2a2d3a, { roughness: 0.6 }), grey = std(0x9aa3b5, { roughness: 0.4 });
+  const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.42, 0.5, 6, 14), red); body.rotation.x = Math.PI / 2; body.position.y = 0.5; g.add(body);
+  for (const sx of [-1, 1]) { const w = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.3, 0.12, 16), dark); w.rotation.z = Math.PI / 2; w.position.set(sx * 0.46, 0.3, -0.15); g.add(w); }
+  const hose = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 0.75, 10), grey); hose.rotation.x = Math.PI * 0.36; hose.position.set(0, 0.36, 0.86); g.add(hose);
+  const noz = new THREE.Mesh(new THREE.BoxGeometry(1.0, 0.16, 0.32), dark); noz.position.set(0, 0.1, 1.18); g.add(noz);
+  for (const sx of [-1, 1]) { const e = new THREE.Mesh(new THREE.SphereGeometry(0.075, 10, 8), new THREE.MeshBasicMaterial({ color: 0xfff2a8 })); e.position.set(sx * 0.17, 0.72, 0.36); g.add(e); }
+  shadow(g);
+  const bg = new THREE.Sprite(new THREE.SpriteMaterial({ color: 0x1a1020, depthTest: false })); bg.center.set(0, 0.5); bg.scale.set(1.5, 0.12, 1); bg.position.set(-0.75, 1.5, 0); bg.renderOrder = 9; g.add(bg);
+  const bar = new THREE.Sprite(new THREE.SpriteMaterial({ color: 0xff6a6a, depthTest: false })); bar.center.set(0, 0.5); bar.position.set(-0.75, 1.5, 0); bar.renderOrder = 10; g.add(bar); g.userData.bar = bar;
+  scene.add(g); return g;
+}
+function clearFoes() { for (const e of foes) if (e.mesh) scene.remove(e.mesh); foes = []; }
+
 // ---------- 敵 ----------
-function spawnFoe() {
+function spawnFoe(gi = 0, type = 'dust') {
   if (foes.length >= MAX_E) return;
-  const g = gate(), t = g.a + 0.3 + Math.random() * Math.max(0.1, g.b - g.a - 0.6), far = 2 + Math.random() * 3;
+  const gs = gates(), g = gs[gi % gs.length], t = g.a + 0.3 + Math.random() * Math.max(0.1, g.b - g.a - 0.6), far = 2 + Math.random() * 3;
   const r = Math.random() * 100, kind = r < P.timid ? 0 : r < P.timid + P.brave ? 2 : 1;
-  const e = { kind, hp: P.hp + Math.max(0, night - 2), incoming: 0, f: kind * VAR + ((Math.random() * VAR) | 0), ph: Math.random() * 6.28, sp: 0.8 + Math.random() * 0.4,
-    dying: 0, lit: 0, dark: 9, startle: 0, everLit: false, approach: true, vx: 0, vz: 0 };
+  const base = P.hp + Math.max(0, night - 2), fast = type === 'fast', boss = type === 'boss';
+  const e = { kind: boss ? 1 : kind, type, boss, gi: gi % gs.length, hp: boss ? P.bossHp : fast ? Math.max(1, Math.ceil(base / 2)) : base, incoming: 0, f: (boss ? 1 : kind) * VAR + ((Math.random() * VAR) | 0), ph: Math.random() * 6.28,
+    sp: boss ? 0.45 : (0.8 + Math.random() * 0.4) * (fast ? 1.8 : 1), dying: 0, lit: 0, dark: 9, startle: 0, everLit: false, approach: true, vx: 0, vz: 0 };
+  if (boss) { e.maxHp = e.hp; e.mesh = makeVacuum(); }
   if (g.edge === 'z1') { e.x = t; e.z = B.z1 + far; e.ax = 0; e.az = -1; }
   else if (g.edge === 'x0') { e.x = B.x0 - far; e.z = t; e.ax = 1; e.az = 0; }
   else { e.x = B.x1 + far; e.z = t; e.ax = -1; e.az = 0; }
   foes.push(e);
 }
 function fieldDir(e) {
-  const d = fields[e.f], i = ni(e.x), j = nj(e.z);
+  const d = e.boss ? bossField : fields[e.f], i = ni(e.x), j = nj(e.z);
   let best = d[j * GW + i], bi = 0, bj = 0;
   for (const [di, dj] of NB) {
     const a = i + di, c = j + dj; if (a < 0 || c < 0 || a >= GW || c >= GH) continue;
@@ -609,7 +654,7 @@ function fieldDir(e) {
   return [tx / l, tz / l];
 }
 function stepFoes(dt) {
-  const g = gate(), posts = items.filter((it) => (it.type === 'tower' || it.type === 'light') && !it.high);
+  const g = gates(), posts = items.filter((it) => (it.type === 'tower' || it.type === 'light') && !it.high);
   for (const e of foes) {
     if (e.dying) { e.dying += dt; continue; }
     e.px = e.x; e.pz = e.z;
@@ -627,12 +672,13 @@ function stepFoes(dt) {
     const k = 1 - Math.exp(-dt * 5);
     e.vx += (dx * sp - e.vx) * k; e.vz += (dz * sp - e.vz) * k;
     e.x += e.vx * dt; e.z += e.vz * dt;
+    if (e.boss && !e.approach) { const hit = items.filter((it) => it.type === 'block' && it.cells.some(([x, z]) => Math.hypot(x + 0.5 - e.x, z + 0.5 - e.z) < 0.9)); if (hit.length) suck(hit); }
   }
   const n = foes.length, D = ER * 2;
   for (let a = 0; a < n; a++) {
-    const A = foes[a]; if (A.dying) continue;
+    const A = foes[a]; if (A.dying || A.boss) continue;
     for (let c = a + 1; c < n; c++) {
-      const C = foes[c]; if (C.dying) continue;
+      const C = foes[c]; if (C.dying || C.boss) continue;
       const dx = C.x - A.x; if (dx > D || dx < -D) continue;
       const dz = C.z - A.z; if (dz > D || dz < -D) continue;
       const dd = dx * dx + dz * dz;
@@ -643,9 +689,10 @@ function stepFoes(dt) {
   for (const e of foes) {
     if (e.dying) continue;
     if (e.approach) { // 暗がりから来る間は、押し合いで湧き口の幅からはみ出さない
-      if (g.edge === 'z1') e.x = Math.max(g.a + ER, Math.min(g.b - ER, e.x)); else e.z = Math.max(g.a + ER, Math.min(g.b - ER, e.z));
+      const eg = g[e.gi] || g[0]; if (eg.edge === 'z1') e.x = Math.max(eg.a + ER, Math.min(eg.b - ER, e.x)); else e.z = Math.max(eg.a + ER, Math.min(eg.b - ER, e.z));
       continue;
     }
+    if (e.boss) { if (!passable(e.x, e.z, g)) { e.x = e.px; e.z = e.pz; } if (e.z < B.z0 - 0.35) { e.gone = true; dream = Math.max(0, dream - 10); bump = 1; } continue; }
     for (const it of posts) { const r = (it.type === 'light' ? 0.2 : 0.34) + ER, dx = e.x - cx0(it), dz = e.z - cz0(it), dd = Math.hypot(dx, dz); if (dd < r && dd > 1e-6) { e.x += dx / dd * (r - dd); e.z += dz / dd * (r - dd); } }
     const cx = Math.floor(e.x), cz = Math.floor(e.z);
     for (let z = cz - 1; z <= cz + 1; z++) for (let x = cx - 1; x <= cx + 1; x++) {
@@ -658,7 +705,7 @@ function stepFoes(dt) {
     if (!passable(e.x, e.z, g)) { if (passable(e.px, e.z, g)) e.x = e.px; else if (passable(e.x, e.pz, g)) e.z = e.pz; else { e.x = e.px; e.z = e.pz; } }
     if (e.z < B.z0 - 0.35) { e.gone = true; dream = Math.max(0, dream - 1); bump = 1; }
   }
-  foes = foes.filter((e) => !e.gone && e.dying < 0.25);
+  foes = foes.filter((e) => { const keep = !e.gone && e.dying < 0.25; if (!keep && e.mesh) scene.remove(e.mesh); return keep; });
 }
 let bump = 0;
 function stepTowers(dt) {
@@ -670,7 +717,7 @@ function stepTowers(dt) {
     for (const e of foes) {
       if (e.dying || e.incoming >= e.hp - 1e-6) continue;
       if (Math.hypot(e.x - tx, e.z - tz) > range) continue;
-      const s = e.approach ? 1e6 : fields[4][nj(e.z) * GW + ni(e.x)]; if (s < bs) { bs = s; best = e; } // ふとんに近いものから
+      const s = e.approach ? 1e6 : (e.boss ? bossField : fields[4])[nj(e.z) * GW + ni(e.x)]; if (s < bs) { bs = s; best = e; } // ふとんに近いものから
     }
     if (best && arrows.length < 300) {
       best.incoming += dmg; t.cool = 1 / towerFire(t); t.model.rotation.y = Math.atan2(best.x - tx, best.z - tz);
@@ -689,10 +736,10 @@ function stepTowers(dt) {
 let boom = null;
 function hurt(e, dmg) { // 矢や砲弾が当たったとき
   if (e.dying) return;
-  if (lightMode === 'reveal' && !e.lit && Math.random() * 100 < P.miss) { missCount++; return; }   // 暗がりの影には当たりにくい
+  if (lightMode === 'reveal' && !e.lit && !e.boss && Math.random() * 100 < P.miss) { missCount++; return; }   // 暗がりの影には当たりにくい
   if (lightMode === 'weak' && e.lit) dmg *= P.weakDmg;
   e.hp -= dmg;
-  if (e.hp <= 1e-6) { e.dying = 0.001; killed++; shards++; uiDirty = true; }
+  if (e.hp <= 1e-6) { e.dying = 0.001; killed++; shards += e.boss ? 30 : 1; uiDirty = true; }
 }
 
 // ---------- 夜の流れ ----------
@@ -707,14 +754,14 @@ function setPhase(p) {
   }
   updateButtons();
 }
-function startNight() { if (phase !== 'prep') return; toSpawn = waveSize(night); spawnAcc = -P.rate * 1.5; killed = 0; litCount = 0; missCount = 0; waveClock = 0; paused = false; setPhase('wave'); toast(`夜 ${night}：敵は「${GATE_NAME[gateEdge]}」から来ます`, 3000); }
+function startNight() { if (phase !== 'prep') return; toSpawn = waveSize(night); spawnAcc = -P.rate * 1.5; killed = 0; litCount = 0; missCount = 0; waveClock = 0; pulseT = 0; paused = false; setPhase('wave'); }
 function step(dt) {
   clock += dt;
   if (phase !== 'wave') return;
   waveClock += dt;
-  if (toSpawn > 0) { spawnAcc += dt * (P.rate + (night - 1) * 0.5); while (spawnAcc >= 1 && toSpawn > 0) { spawnAcc--; toSpawn--; spawnFoe(); } }
+  if (toSpawn > 0) { spawnAcc += dt * (P.rate + (night - 1) * 0.5); while (spawnAcc >= 1 && toSpawn > 0) { spawnAcc--; toSpawn--; const idx = waveSize(night) - toSpawn; spawnFoe(idx, night >= 2 && Math.random() * 100 < P.fastPct ? 'fast' : 'dust'); if (night === NIGHTS && idx === (waveSize(night) >> 1)) spawnFoe(0, 'boss'); } }
   refreshCrowd(dt); stepFoes(dt); stepTowers(dt);
-  if (dream <= 0) { foes = []; arrows = []; toSpawn = 0; setPhase('lose'); return; }
+  if (dream <= 0) { clearFoes(); arrows = []; toSpawn = 0; setPhase('lose'); return; }
   if (toSpawn === 0 && foes.length === 0) {
     arrows = [];
     if (night >= NIGHTS) setPhase('win');
@@ -740,16 +787,15 @@ function openExpand() {
   U.uCandOn.value = 1; U.uHover.value = -1; U.uGrid.value = 0;
   U.uCand.value.forEach((v, i) => { const c = cands[i]; if (c) v.set(...c.r); else v.set(0, 0, 0, 0); });
   labelsEl.innerHTML = ''; cands.forEach((c) => { c.el = document.createElement('div'); c.el.innerHTML = `<b>${c.label.split('：')[0]}</b>${c.label.split('：')[1]}`; labelsEl.append(c.el); });
-  gateGlow.visible = false;
 }
-function closeExpand() { expanding = false; cands = []; U.uCandOn.value = 0; U.uGrid.value = 1; labelsEl.innerHTML = ''; gateGlow.visible = true; }
+function closeExpand() { expanding = false; cands = []; U.uCandOn.value = 0; U.uGrid.value = 1; labelsEl.innerHTML = ''; }
 function candAt(cx, cy) { const p = groundAt(cx, cy); if (!p) return -1; return cands.findIndex((c) => p.x >= c.r[0] - 0.5 && p.x <= c.r[2] + 0.5 && p.z >= c.r[1] - 0.5 && p.z <= c.r[3] + 0.5); }
 function pickCand(i) {
   const c = cands[i]; if (!c) return;
-  B[c.k] = c.v; gateEdge = c.k; if (c.k === 'z1') frontGrows++;   // 湧き口は新しく開いた辺へ移る
+  B[c.k] = c.v; prevEdge = gateEdge; gateEdge = c.k; if (c.k === 'z1') frontGrows++;   // 湧き口は新しく開いた辺へ移る
   nextNight();
 }
-function nextNight() { night++; setPhase('prep'); unblock(); rebuildFields(); toast(`夜 ${night} のしたく：次は「${GATE_NAME[gateEdge]}」から来ます`, 3500); }
+function nextNight() { night++; setPhase('prep'); unblock(); rebuildFields(); pulseT = 0; }
 
 // ---------- 夜明けのごほうび（3つから1つ） ----------
 const rewardEl = document.getElementById('reward'), rewardCards = document.getElementById('rewardCards');
@@ -801,7 +847,7 @@ function fitCamera() {
     return pts.every((p) => { const s = p.clone().project(camera); return Math.abs(s.x) < 0.94 && Math.abs(s.y) < 0.9; }); };
   for (let i = 0; i < 20; i++) { const m = (lo + hi) / 2; if (fits(m)) hi = m; else lo = m; }
   view.zoom = Math.max(1, Math.min(4, view.zoom));
-  const lim = view.zoom > 1.01 ? 1 : 0, hx = (shown.x1 - shown.x0) / 2 + 2, hz = (shown.z1 - shown.z0) / 2 + 2;
+  const lim = expanding ? 0 : 1, hx = (shown.x1 - shown.x0) / 2 + 2, hz = (shown.z1 - shown.z0) / 2 + 2;
   view.panX = Math.max(-hx, Math.min(hx, view.panX)) * lim; view.panZ = Math.max(-hz, Math.min(hz, view.panZ)) * lim;
   c.x += view.panX; c.z += view.panZ;
   camera.position.copy(c).addScaledVector(dir, hi / view.zoom); camera.lookAt(c); camera.updateProjectionMatrix(); camera.updateMatrixWorld();
@@ -814,11 +860,16 @@ const mBase = new THREE.Matrix4(), mOut = new THREE.Matrix4(), qY = new THREE.Qu
 const kindCols = KINDS.map((k) => new THREE.Color(...k.color));
 const camR = new THREE.Vector3(); let uiAt = 0, aimingNow = false;
 const boomMesh = new THREE.Mesh(discGeo, flat(0xffd9a0, 0.6)); boomMesh.rotation.x = -Math.PI / 2; boomMesh.visible = false; boomMesh.renderOrder = 8; scene.add(boomMesh);
-const gateTag = document.createElement('div'); gateTag.id = 'gateTag'; gateTag.textContent = '敵の入り口'; gateTag.hidden = true; document.getElementById('labels').parentNode.append(gateTag);
+
 function draw() {
   let n = 0, mk = 0, hp = 0; camR.setFromMatrixColumn(camera.matrixWorld, 0);
   for (const e of foes) {
-    const s = (e.dying ? Math.max(0, 1 - e.dying / 0.25) : 1) * KINDS[e.kind].size * 0.6;
+    if (e.boss) { // 掃除機
+      const k = e.dying ? Math.max(0.01, 1 - e.dying / 0.25) : 1; e.mesh.position.set(e.x, 0, e.z); e.mesh.scale.setScalar(k * 1.1);
+      if (Math.hypot(e.vx, e.vz) > 0.01) e.mesh.rotation.y = Math.atan2(e.vx, e.vz);
+      e.mesh.userData.bar.scale.set(1.5 * Math.max(0, e.hp) / e.maxHp + 0.001, 0.12, 1); continue;
+    }
+    const s = (e.dying ? Math.max(0, 1 - e.dying / 0.25) : 1) * KINDS[e.kind].size * 0.6 * (e.type === 'fast' ? 0.68 : 1);
     const jump = e.startle > 0 ? Math.max(0, Math.sin(Math.PI * Math.min(1, (0.5 - e.startle) / 0.3))) * 0.16 : 0;
     const hop = Math.abs(Math.sin(clock * 9 * e.sp + e.ph)) * 0.05 + jump, shake = e.lit && !e.dying ? Math.sin(clock * 45 + e.ph) * 0.012 : 0;
     const dark = lightMode === 'reveal' && !e.lit;
@@ -830,9 +881,18 @@ function draw() {
       markMesh.setColorAt(mk, big ? MARK_Y : MARK_B); markMesh.setMatrixAt(mk++, dummy.matrix);
     }
     vPos.set(e.x + shake, hop, e.z); qY.setFromAxisAngle(UP, Math.atan2(e.vx, e.vz)); vScl.setScalar(s); mBase.compose(vPos, qY, vScl);
-    const col = dark ? SHADOW : e.lit ? tmpColor.copy(kindCols[e.kind]).lerp(LIT, 0.25 + 0.35 * Math.min(1, e.lit * 1.5)) : kindCols[e.kind];
+    const col = dark ? SHADOW : e.type === 'fast' ? (e.lit ? tmpColor.copy(FASTCOL).lerp(LIT, 0.3) : FASTCOL) : e.lit ? tmpColor.copy(kindCols[e.kind]).lerp(LIT, 0.25 + 0.35 * Math.min(1, e.lit * 1.5)) : kindCols[e.kind];
     for (const part of bugParts) { mOut.multiplyMatrices(mBase, part.local); part.mesh.setMatrixAt(n, mOut); if (part.body) part.mesh.setColorAt(n, col); }
     n++;
+  }
+  if (phase === 'prep' && !expanding) { // 入り口のもやに集まってくる虫（次にどこから来るかを見せる）
+    gates().forEach((g, gi) => { for (let q = 0; q < 7 && n < MAX_E; q++) {
+      const u = 0.12 + 0.76 * ((q * 0.37 + gi * 0.2) % 1), w = clock * (0.5 + q * 0.07) + q * 2.1, [x, z] = gatePos(g, g.a + (g.b - g.a) * u + Math.sin(w) * 0.25, 0.9 + (q % 3) * 0.55 + Math.cos(w * 1.3) * 0.2);
+      const face = g.edge === 'z1' ? Math.PI : g.edge === 'x0' ? Math.PI / 2 : -Math.PI / 2;
+      vPos.set(x, Math.abs(Math.sin(clock * 7 + q)) * 0.05, z); qY.setFromAxisAngle(UP, face + Math.sin(w * 0.8) * 0.7); vScl.setScalar(0.6); mBase.compose(vPos, qY, vScl);
+      for (const part of bugParts) { mOut.multiplyMatrices(mBase, part.local); part.mesh.setMatrixAt(n, mOut); if (part.body) part.mesh.setColorAt(n, SHADOW); }
+      n++;
+    } });
   }
   for (const part of bugParts) { part.mesh.count = n; part.mesh.instanceMatrix.needsUpdate = true; if (part.mesh.instanceColor) part.mesh.instanceColor.needsUpdate = true; }
   hpMesh.count = hp; hpMesh.instanceMatrix.needsUpdate = true;
@@ -843,18 +903,26 @@ function draw() {
   dummy.scale.setScalar(1);
   // 湧き口：したくの間と、夜の始めは目立たせる
   const playing = (phase === 'prep' || phase === 'wave') && !expanding, loud = phase === 'prep' || (phase === 'wave' && waveClock < 5);
-  const tNow = U.uTime.value, gt = gate(), gmid = (gt.a + gt.b) / 2, glen = gt.b - gt.a;
-  const ix = gt.edge === 'x0' ? 1 : gt.edge === 'x1' ? -1 : 0, iz = gt.edge === 'z1' ? -1 : 0;
-  const ex = gt.edge === 'x0' ? B.x0 : gt.edge === 'x1' ? B.x1 : gmid, ez = gt.edge === 'z1' ? B.z1 : gmid;
-  gateGlow.material.opacity = loud ? 0.5 + 0.2 * Math.sin(tNow * 4) : 0.22 + 0.08 * Math.sin(tNow * 2.5);
-  chevrons.visible = playing; chevMat.opacity = loud ? 0.95 : 0.4;
+  const tNow = U.uTime.value, gsNow = gates();
+  gateGlows.forEach((gl) => { gl.visible = playing && gl.userData.on; gl.material.opacity = loud ? 0.5 + 0.2 * Math.sin(tNow * 4) : 0.22 + 0.08 * Math.sin(tNow * 2.5); });
+  chevMat.opacity = loud ? 0.95 : 0.4;
   chevrons.children.forEach((m, i) => {
-    const lane = (i % 3) - 1, row = (i / 3) | 0, f = ((tNow * 0.6 + row / 3) % 1), back = 2.3 - f * 2.4, side = lane * glen * 0.3;
+    const gt = gsNow[(i / 9) | 0]; m.visible = playing && !!gt; if (!m.visible) return;
+    const gmid = (gt.a + gt.b) / 2, glen = gt.b - gt.a, ix = gt.edge === 'x0' ? 1 : gt.edge === 'x1' ? -1 : 0, iz = gt.edge === 'z1' ? -1 : 0;
+    const ex = gt.edge === 'x0' ? B.x0 : gt.edge === 'x1' ? B.x1 : gmid, ez = gt.edge === 'z1' ? B.z1 : gmid;
+    const lane = (i % 3) - 1, row = ((i % 9) / 3) | 0, f = ((tNow * 0.6 + row / 3) % 1), back = 2.3 - f * 2.4, side = lane * glen * 0.3;
     m.position.set(ex - ix * back + (iz ? side : 0), 0.07, ez - iz * back + (ix ? side : 0)); m.rotation.y = Math.atan2(-iz, ix);
     m.scale.setScalar((loud ? 1.25 : 0.8) * Math.min(1, f * 5, (1 - f) * 5));
   });
-  gateTag.hidden = !(playing && loud);
-  if (!gateTag.hidden) { const p = screenOf(ex - ix * 2.2, ez - iz * 2.2, 0.8), r = canvas.getBoundingClientRect(); gateTag.style.left = `${p.x - r.left}px`; gateTag.style.top = `${p.y - r.top}px`; }
+  zoneMesh.visible = playing; zoneMesh.material.opacity = aimingNow ? 0.3 : 0.07;
+  // 入り口から枕へ走る光（夜の始めに1回、したくの間はくり返す）
+  pulseT += 0.016; let pk = 0, longest = 0;
+  if (playing) for (const pts of routePaths) {
+    const len = pts.length / 2, head = pulseT * 26; if (len > longest) longest = len;
+    for (let q = 0; q < 7 && pk < 80; q++) { const idx = Math.floor(head) - q; if (idx < 0 || idx >= len) continue; dummy.position.set(pts[idx * 2], 0.075, pts[idx * 2 + 1]); dummy.rotation.set(-Math.PI / 2, 0, 0); dummy.scale.setScalar(1.25 - q * 0.14); dummy.updateMatrix(); pulseMesh.setMatrixAt(pk++, dummy.matrix); }
+  }
+  dummy.rotation.set(0, 0, 0); dummy.scale.setScalar(1); pulseMesh.count = pk; pulseMesh.instanceMatrix.needsUpdate = true;
+  if (phase === 'prep' && pulseT * 26 > longest + 70) pulseT = 0;
   // 通り道：いつも薄く、置く場所を選ぶ間ははっきり
   routeDots.visible = playing; routeDots.material.opacity = aimingNow ? (pathDots.count ? 0.3 : 0.85) : 0.3 + 0.06 * Math.sin(tNow * 2);
   if (boom) { boom.t -= 0.016; boomMesh.visible = boom.t > 0; boomMesh.position.set(boom.x, 0.08, boom.z); boomMesh.scale.setScalar(CANNON_SPLASH * (1.2 - boom.t * 2)); boomMesh.material.opacity = Math.max(0, boom.t * 3); if (boom.t <= 0) boom = null; }
@@ -873,9 +941,14 @@ function frame(now) {
   if (moved) { U.uMin.value.set(shown.x0, shown.z0); U.uMax.value.set(shown.x1, shown.z1); buildCurtain(shown); }
   const mt = expanding ? 6 : 2; if (Math.abs(margin - mt) > 0.01) { margin += (mt - margin) * Math.min(1, real * 4); moved = true; }
   if (view.yaw !== view.yawTo) { const d = view.yawTo - view.yaw, s = real * 7; view.yaw = Math.abs(d) <= s ? view.yawTo : view.yaw + Math.sign(d) * s; moved = true; }
+  if (held.size && !expanding) { // WASD・矢印キーで移動
+    const f = (held.has('w') || held.has('arrowup') ? 1 : 0) - (held.has('s') || held.has('arrowdown') ? 1 : 0), r = (held.has('d') || held.has('arrowright') ? 1 : 0) - (held.has('a') || held.has('arrowleft') ? 1 : 0);
+    const a = view.yaw + P.spin * Math.PI / 180, sp = 9 * real / view.zoom;
+    view.panX += (-Math.sin(a) * f + Math.cos(a) * r) * sp; view.panZ += (-Math.cos(a) * f - Math.sin(a) * r) * sp; moved = moved || !!(f || r);
+  }
   if (moved) fitCamera();
   plus.forEach((p, i) => { const c = cands[i]; p.visible = expanding && !!c; if (c) { p.position.set((c.r[0] + c.r[2]) / 2, 0.6, (c.r[1] + c.r[3]) / 2); p.scale.setScalar((U.uHover.value === i ? 3.2 : 2.6) + Math.sin(U.uTime.value * 3) * 0.12); } });
-  const aiming = phase === 'wave' && (!!pending || (!!tool && pointerDown) || (!!tool && !!hoverCell && inBoardCell(hoverCell[0], hoverCell[1]) && now - lastAim < 1500));
+  const aiming = phase === 'wave' && (!!pending || (lastMouse && !!tool && (pointerDown || (!!hoverCell && inBoardCell(hoverCell[0], hoverCell[1]) && now - lastAim < 1500))));
   const slow = aiming && P.slow < 1; slowEl.hidden = !slow || paused;
   let dt = paused ? 0 : real * timeScale * (slow ? P.slow : 1);
   while (dt > 1e-5) { const h = Math.min(dt, 1 / 40); step(h); dt -= h; }
@@ -890,9 +963,11 @@ function groundAt(cx, cy) {
   const p = new THREE.Vector3(); return ray.ray.intersectPlane(ground, p) ? p : null;
 }
 const cellAt = (x, y) => { const g = groundAt(x, y); return g ? [Math.floor(g.x), Math.floor(g.z)] : null; };
-let pointerDown = false, hoverCell = null, pending = null, lastAim = 0, previewKey = '';
+let pointerDown = false, hoverCell = null, pending = null, lastAim = 0, previewKey = '', lastMouse = true;
+try { if (matchMedia('(pointer: coarse)').matches) document.body.classList.add('touch'); } catch (e) { /* 無視 */ }
+const held = new Set(), MOVE_KEYS = ['w', 'a', 's', 'd', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright'];
 function previewPath(extraCells, extraLight) {
-  const key = JSON.stringify([items.length, extraCells, extraLight, B, gateEdge]);
+  const key = JSON.stringify([items.length, extraCells, extraLight, B, gateEdge, night]);
   if (key === previewKey) return; previewKey = key; trace(extraCells, extraLight, pathDots);
 }
 function trace(extraCells, extraLight, mesh) {
@@ -903,19 +978,20 @@ function trace(extraCells, extraLight, mesh) {
     if (extraLight) lit = Math.max(lit, lightPow(extraLight) * (1 - Math.hypot(nodeX(i) - extraLight.x, nodeZ(j) - extraLight.z) / lightR(extraLight)));
     cost[k] = 1 + baseNear[k] * 0.6 + lit * P.lightHate * hateOn();
   }
-  const d = dijkstra(b, cost), g = gate(); let n = 0;
-  for (const f of [0.2, 0.5, 0.8]) {
-    const t = g.a + (g.b - g.a) * f;
+  const d = dijkstra(b, cost), gs = gates(), paths = []; let n = 0;
+  for (const g of gs) for (const f of (gs.length > 1 ? [0.3, 0.7] : [0.2, 0.5, 0.8])) {
+    const t = g.a + (g.b - g.a) * f, pts = []; paths.push(pts);
     let i = ni(g.edge === 'z1' ? t : g.edge === 'x0' ? B.x0 - 0.4 : B.x1 + 0.4), j = nj(g.edge === 'z1' ? B.z1 + 0.4 : t);
     if (d[j * GW + i] === Infinity) continue;
-    for (let guard = 0; guard < 500 && d[j * GW + i] > 0 && n < 500; guard++) {
+    for (let guard = 0; guard < 600 && d[j * GW + i] > 0 && n < 900; guard++) {
       let best = d[j * GW + i], bi = 0, bj = 0;
       for (const [di, dj] of NB) { if (!canStep(b, i, j, di, dj)) continue; const v = d[(j + dj) * GW + i + di]; if (v < best) { best = v; bi = di; bj = dj; } }
       if (!bi && !bj) break; i += bi; j += bj;
-      if (guard % 2 === 0) { dummy.position.set(nodeX(i), 0.06, nodeZ(j)); dummy.rotation.set(-Math.PI / 2, 0, 0); dummy.scale.setScalar(1); dummy.updateMatrix(); mesh.setMatrixAt(n++, dummy.matrix); }
+      if (guard % 2 === 0) { dummy.position.set(nodeX(i), 0.06, nodeZ(j)); dummy.rotation.set(-Math.PI / 2, 0, 0); dummy.scale.setScalar(1); dummy.updateMatrix(); mesh.setMatrixAt(n++, dummy.matrix); pts.push(nodeX(i), nodeZ(j)); }
     }
   }
   dummy.rotation.set(0, 0, 0); mesh.count = n; mesh.instanceMatrix.needsUpdate = true;
+  if (mesh === routeDots) routePaths = paths;
 }
 function hidePreview() { pathDots.count = 0; previewKey = ''; }
 function showGhost(cell) {
@@ -963,8 +1039,12 @@ confirmEl.querySelectorAll('[data-n]').forEach((b) => { b.onclick = () => { if (
 document.getElementById('cOk').onclick = () => { if (pending && commit(pending.cell)) setPending(null); else if (pending) setPending(pending.cell); };
 document.getElementById('cNo').onclick = () => cancelPlacing(false);
 document.getElementById('cRot').onclick = () => { rot = (rot + 1) % 4; if (pending) setPending(pending.cell); };
+window.addEventListener('keyup', (ev) => held.delete(ev.key.toLowerCase()));
+window.addEventListener('blur', () => held.clear());
 window.addEventListener('keydown', (ev) => {
   const k = ev.key.toLowerCase();
+  if (ev.target && ev.target.tagName === 'INPUT') return;
+  if (MOVE_KEYS.includes(k)) { held.add(k); ev.preventDefault(); return; }
   if (k === 'escape') cancelPlacing(true);
   else if (k === 'q') view.yawTo -= Math.PI / 2;
   else if (k === 'e') view.yawTo += Math.PI / 2;
@@ -975,38 +1055,55 @@ window.addEventListener('keydown', (ev) => {
 function panSoThat(g, cx, cy) { const now = groundAt(cx, cy); if (!g || !now) return; view.panX += g.x - now.x; view.panZ += g.z - now.z; fitCamera(); }
 function zoomAt(factor, cx, cy) { if (expanding) return; const g = groundAt(cx, cy); view.zoom *= factor; fitCamera(); panSoThat(g, cx, cy); }
 const touches = new Map(); let camDrag = null, press = null;
-const mid = () => { const [a, b] = [...touches.values()]; return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, d: Math.hypot(a.x - b.x, a.y - b.y) || 1 }; };
+const mid = () => { const [a, b] = [...touches.values()]; return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, d: Math.hypot(a.x - b.x, a.y - b.y) || 1, ang: Math.atan2(b.y - a.y, b.x - a.x) }; };
 canvas.addEventListener('contextmenu', (ev) => ev.preventDefault());
 canvas.addEventListener('pointerdown', (ev) => {
   canvas.setPointerCapture(ev.pointerId); touches.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
-  const mouse = ev.pointerType === 'mouse';
+  const mouse = ev.pointerType === 'mouse'; lastMouse = mouse; document.body.classList.toggle('touch', !mouse);
   if (expanding) { pointerDown = true; U.uHover.value = candAt(ev.clientX, ev.clientY); return; }
-  if (mouse && ev.button !== 0) { pointerDown = false; camDrag = { g: groundAt(ev.clientX, ev.clientY), x: ev.clientX, y: ev.clientY, moved: false, right: ev.button === 2 }; ev.preventDefault(); return; }
-  if (touches.size === 2) { pointerDown = false; press = null; const m = mid(); camDrag = { g: groundAt(m.x, m.y), d: m.d }; return; }
+  if (mouse && (ev.button !== 0 || !tool)) { // 右・中ボタン、または何も持っていないときの左ドラッグ＝移動
+    pointerDown = false; camDrag = { g: groundAt(ev.clientX, ev.clientY), x: ev.clientX, y: ev.clientY, moved: false, right: ev.button === 2 }; ev.preventDefault(); return;
+  }
+  if (touches.size === 2) { // 指2本＝ズーム・移動・ひねって回転（仮置きもスローも始めない）
+    pointerDown = false; press = null; const m = mid(); camDrag = { g: groundAt(m.x, m.y), d: m.d, ang: m.ang, two: true }; return;
+  }
   if (camDrag) return;
-  pointerDown = true; press = { x: ev.clientX, y: ev.clientY, drag: false };
-  const c = cellAt(ev.clientX, ev.clientY);
-  if (mouse) showGhost(c); else if (tool && c && inBoardCell(c[0], c[1])) setPending(c); else showGhost(c);
+  pointerDown = true; press = { x: ev.clientX, y: ev.clientY, drag: false, g: groundAt(ev.clientX, ev.clientY), grab: null };
+  if (mouse) { showGhost(cellAt(ev.clientX, ev.clientY)); return; }
+  if (pending && press.g) { // 仮置きの半透明のおもちゃをつかんだら、指で動かせる
+    const o = screenOf(pending.cell[0] + 0.5, pending.cell[1] + 0.5);
+    if (Math.hypot(ev.clientX - o.x, ev.clientY - o.y) < 48) press.grab = { dx: pending.cell[0] + 0.5 - press.g.x, dz: pending.cell[1] + 0.5 - press.g.z };
+  }
 });
 canvas.addEventListener('pointermove', (ev) => {
   if (touches.has(ev.pointerId)) touches.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
   if (expanding) { U.uHover.value = candAt(ev.clientX, ev.clientY); return; }
   if (camDrag) {
-    if (touches.size >= 2) { const m = mid(); view.zoom *= m.d / camDrag.d; camDrag.d = m.d; fitCamera(); panSoThat(camDrag.g, m.x, m.y); }
-    else if (touches.size === 1 && ev.pointerType === 'mouse') { if (Math.hypot(ev.clientX - camDrag.x, ev.clientY - camDrag.y) > 5) camDrag.moved = true; if (camDrag.moved) panSoThat(camDrag.g, ev.clientX, ev.clientY); }
+    if (touches.size >= 2 && camDrag.two) {
+      const m = mid(); let da = m.ang - camDrag.ang; if (da > Math.PI) da -= Math.PI * 2; else if (da < -Math.PI) da += Math.PI * 2;
+      view.zoom *= m.d / camDrag.d; view.yaw += TWIST * da; view.yawTo = view.yaw; camDrag.d = m.d; camDrag.ang = m.ang; fitCamera(); panSoThat(camDrag.g, m.x, m.y);
+    } else if (touches.size === 1 && ev.pointerType === 'mouse') { if (Math.hypot(ev.clientX - camDrag.x, ev.clientY - camDrag.y) > 5) camDrag.moved = true; if (camDrag.moved) panSoThat(camDrag.g, ev.clientX, ev.clientY); }
     return;
   }
   if (ev.pointerType === 'mouse') { showGhost(cellAt(ev.clientX, ev.clientY)); return; }
-  if (!pointerDown || !press || !tool) return;
+  if (!pointerDown || !press) return;
   if (Math.hypot(ev.clientX - press.x, ev.clientY - press.y) > 10) press.drag = true;
-  if (press.drag) { const c = cellAt(ev.clientX, ev.clientY - 56); if (c) setPending(clampCell(c)); }
+  if (!press.drag) return;
+  if (press.grab) { const g = groundAt(ev.clientX, ev.clientY); if (g) { const c = clampCell([Math.floor(g.x + press.grab.dx), Math.floor(g.z + press.grab.dz)]); if (!pending || c[0] !== pending.cell[0] || c[1] !== pending.cell[1]) setPending(c); } }
+  else panSoThat(press.g, ev.clientX, ev.clientY);   // 指1本でなぞる＝移動
 });
 canvas.addEventListener('pointerup', (ev) => {
   touches.delete(ev.pointerId);
   if (expanding) { if (pointerDown) { pointerDown = false; const i = candAt(ev.clientX, ev.clientY); if (i >= 0) pickCand(i); } return; }
-  if (camDrag) { if (touches.size === 0) { if (camDrag.right && !camDrag.moved) cancelPlacing(true); camDrag = null; } return; }
+  if (camDrag) {
+    if (camDrag.two && !camDrag.snapped) { camDrag.snapped = true; view.yawTo = Math.round(view.yaw / (Math.PI / 2)) * (Math.PI / 2); }   // 指を離したら90度きざみに落ち着く
+    if (touches.size === 0) { if (!camDrag.two && !camDrag.moved) { if (camDrag.right) cancelPlacing(true); else showGhost(cellAt(ev.clientX, ev.clientY)); } camDrag = null; }
+    return;
+  }
   if (!pointerDown) return; pointerDown = false;
-  if (ev.pointerType === 'mouse') { const cell = cellAt(ev.clientX, ev.clientY); commit(cell); previewKey = ''; showGhost(cell); }
+  const cell = cellAt(ev.clientX, ev.clientY);
+  if (ev.pointerType === 'mouse') { commit(cell); previewKey = ''; showGhost(cell); }
+  else if (press && !press.drag) { if (tool && cell && inBoardCell(cell[0], cell[1])) setPending(cell); else showGhost(cell); }   // 指1本を離したときに、はじめて仮置き
   press = null;
 });
 canvas.addEventListener('pointercancel', (ev) => { touches.delete(ev.pointerId); if (touches.size === 0) camDrag = null; pointerDown = false; press = null; });
@@ -1026,10 +1123,10 @@ let toastTimer = 0;
 function toast(msg, ms = 1800) { toastEl.textContent = msg; toastEl.classList.add('show'); clearTimeout(toastTimer); toastTimer = setTimeout(() => toastEl.classList.remove('show'), ms); }
 const HINTS = {
   load: '読み込み中…',
-  prep: 'ゆめのかけら✦でおもちゃを買って置き、夜にそなえます。敵は矢印の入り口から、点々の道を通ってふとんのすそを目指します。本やノートの上は高台です。',
-  wave: 'ホコリ虫がやって来ました。倒すとかけら✦が増え、夜のあいだも買って置けます。',
-  reward: '夜が明けました。ごほうびを1つえらんでください。',
-  expand: 'どこを広げますか？ 光っている所をえらぶと、そこが開きます。次の夜、敵は新しく開いた辺から来ます。',
+  prep: 'おもちゃを置いて、夜にそなえましょう。',
+  wave: '',
+  reward: '',
+  expand: 'どこを広げますか？',
   win: '', lose: '',
 };
 function updateButtons() {
@@ -1107,4 +1204,4 @@ function startGame() {
   requestAnimationFrame(frame);
 }
 window.__tb = { P, B, mods, place, startNight, pickCand, pickReward, setLightMode, get shards() { return shards; }, set shards(v) { shards = v; }, get offers() { return offers; }, get lightMode() { return lightMode; }, costOf, screenOf, get items() { return items; }, get foes() { return foes; }, get cands() { return cands; },
-  get state() { return { night, phase, dream, killed, toSpawn, foes: foes.length, gateEdge, shards, missCount }; }, speed(n) { timeScale = n; }, view };
+  get state() { return { night, phase, dream, killed, toSpawn, foes: foes.length, gateEdge, shards, missCount, gates: gates().map((g) => g.edge), pending: pending && pending.cell, yaw: view.yaw, yawTo: view.yawTo, pan: [view.panX, view.panZ], slow: !slowEl.hidden }; }, canPlace, spawnFoe, speed(n) { timeScale = n; }, view };
