@@ -35,6 +35,7 @@ const TOOLSETS = [
 ];
 const SLIDERS = [
   ['tilt', '視点の傾き(度)', 0, 45, 1, 30],
+  ['spin', '視点の回転(度)', 0, 90, 5, 45],
   ['count', '敵の数', 10, 300, 10, 140],
   ['rate', '湧く勢い(匹/秒)', 2, 40, 1, 10],
   ['spawnW', '湧き口の広さ', 1, 8, 0.5, 6],
@@ -555,7 +556,7 @@ function fitCamera() {
   const st = document.getElementById('stage');
   const w = st.clientWidth, h = st.clientHeight; if (!w || !h) return;
   renderer.setSize(w, h, false); camera.aspect = w / h;
-  const t = P.tilt * Math.PI / 180, sy = Math.sin(view.yaw), cy = Math.cos(view.yaw);
+  const t = P.tilt * Math.PI / 180, yaw = view.yaw + P.spin * Math.PI / 180, sy = Math.sin(yaw), cy = Math.cos(yaw);
   const dir = new THREE.Vector3(Math.sin(t) * sy, Math.cos(t), Math.sin(t) * cy);
   camera.up.set(-sy, 0, -cy); // 真上から見ても向きが決まるように
   let d = 8;
@@ -743,7 +744,7 @@ function buildSliders() {
       P[key] = +inp.value; out.textContent = P[key]; saveTune();
       if (key === 'candyHp') for (const it of items) if (it.type === 'candy' && !running) it.hp = P.candyHp;
       for (const it of items) refreshItemLook(it);
-      if (key === 'tilt') fitCamera();
+      if (key === 'tilt' || key === 'spin') fitCamera();
       if (key === 'spawnW') { fixGate(); buildRim(); }
       if (['lightR', 'lightHate', 'spread', 'crowd', 'spawnW', 'highLightR', 'highHate'].includes(key)) rebuildFields();
     };
@@ -766,4 +767,4 @@ function preset() {
   put('candy', 4, 5, 0, 2); put('candy', 0, 4, 0, 2);
 }
 buildSliders(); buildRim(); preset(); setMode(0); fitCamera(); requestAnimationFrame(frame);
-window.__tb = { P, get items() { return items; }, get enemies() { return enemies; }, view, get stats() { return { killed, reached, running, toSpawn }; }, place, setMode };
+window.__tb = { P, get items() { return items; }, get enemies() { return enemies; }, view, screenOf(x, z) { const q = new THREE.Vector3(x, 0, z).project(camera), r = canvas.getBoundingClientRect(); return { x: r.left + (q.x + 1) / 2 * r.width, y: r.top + (1 - q.y) / 2 * r.height }; }, get stats() { return { killed, reached, running, toSpawn }; }, place, setMode };
