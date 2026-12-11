@@ -4,14 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
 <title>Toy Tower Defense 5つの夜</title>
-<link rel="stylesheet" href="style.css?v=1">
+<link rel="stylesheet" href="style.css?v=2">
 </head>
 <body>
 <div id="app">
   <div id="stage">
     <canvas id="view"></canvas>
     <div id="stats"></div>
-    <div id="version">5つの夜 v1</div>
+    <div id="version">5つの夜 v2</div>
     <div id="slow" hidden>ゆっくり中</div>
     <div id="labels"></div>
     <div id="toast"></div>
@@ -28,6 +28,7 @@
       <button id="zoomIn" title="寄る">＋</button>
       <button id="viewReset" title="視点を元に戻す">戻す</button>
     </div>
+    <div id="reward" hidden><div id="rewardTitle">夜明けのごほうび（1つえらぶ）</div><div id="rewardCards"></div></div>
     <div id="banner" hidden><div id="bannerText"></div><button id="again">もう一度あそぶ</button></div>
   </div>
   <div id="panel">
@@ -38,6 +39,7 @@
       <button id="pause">⏸ 一時停止</button>
       <button id="speed">速さ ×1</button>
     </div>
+    <div class="row" id="lmode"><span>明かりの効き目</span></div>
     <details id="tune">
       <summary>調整つまみ</summary>
       <div id="sliders"></div>
@@ -45,6 +47,6 @@
     </details>
   </div>
 </div>
-<script type="module" src="main.js?v=1"></script>
+<script type="module" src="main.js?v=2"></script>
 </body>
 </html>

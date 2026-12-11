@@ -28,7 +28,7 @@ details summary { padding: 6px 2px; font-size: 14px; }
 .slider output { text-align: right; font-variant-numeric: tabular-nums; }
 #reset, #rim { margin-top: 6px; width: 100%; }
 #tools { flex-wrap: wrap; }
-#tools button { flex: 1 1 22%; white-space: nowrap; }
+#tools button { flex: 1 1 18%; white-space: nowrap; }
 .row button { white-space: nowrap; }
 #props.on { background: #4f9dde; color: #0d1c2b; font-weight: 400; }
 #cam { position: absolute; right: 6px; bottom: 6px; display: flex; gap: 4px; }
@@ -57,3 +57,24 @@ html, body { background: #04060f; }
 #again { padding: 10px 22px; background: #e8615a; font-weight: 700; }
 #tools button small { opacity: .8; font-weight: 400; }
 #tools button.empty { opacity: .45; }
+
+#gateTag { position: absolute; transform: translate(-50%, -50%); background: rgba(60,16,70,.88); border: 1px solid #ff8be0; color: #ffe6fa;
+  padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; white-space: nowrap; pointer-events: none; }
+#gateTag[hidden] { display: none; }
+#reward { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; background: rgba(4,6,15,.6); padding: 14px; }
+#reward[hidden] { display: none; }
+#rewardTitle { font-size: 17px; font-weight: 700; }
+#rewardCards { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; width: 100%; max-width: 720px; }
+#rewardCards button { flex: 1 1 200px; max-width: 230px; padding: 12px 10px; background: #26315e; border: 1px solid #bfeaff; border-radius: 12px; text-align: center; line-height: 1.45; white-space: normal; }
+#rewardCards button b { display: block; font-size: 14px; margin-bottom: 4px; color: #fff3c0; }
+#rewardCards button span { font-size: 12px; opacity: .9; }
+#lmode { align-items: center; }
+#lmode span { font-size: 12px; opacity: .8; white-space: nowrap; }
+#lmode button.on { background: #f4b942; color: #2a1c00; }
+#tools button[hidden] { display: none; }
+@media (max-width: 520px) { #rewardCards button { flex-basis: 100%; max-width: 320px; padding: 9px 10px; } }
+@media (max-width: 520px) {
+  #tools button { flex: 1 1 17%; min-width: 0; padding: 6px 2px; font-size: 12px; line-height: 1.3; }
+  #tools button small { display: block; }
+  #lmode button { padding-left: 4px; padding-right: 4px; }
+}
