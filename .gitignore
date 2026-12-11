@@ -1,0 +1,8 @@
+.env
+.env.*
+keys/
+node_modules/
+*.blend1
+__pycache__/
+.DS_Store
+Thumbs.db
