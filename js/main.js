@@ -18,8 +18,8 @@ const VAR = 3;          // 種類ごとに3通りの性格（個体差）
 const FIELDS = KINDS.length * VAR;
 
 const MODES = [
-  { name: '積み木の壁', hint: '積み木を置くと、敵は回り込んで進みます。道を完全にふさぐ置き方はできません。' },
-  { name: '明かり', hint: '敵は明るい所を嫌います（中心ほど強く）。臆病な子は大回り、勇敢な赤い子は突っ切ります。混んだ道も避けます。' },
+  { name: '積み木の壁', hint: '積み木を置くと、敵は回り込んで進みます。道を完全にふさぐ置き方はできません。本とノートの上は高台で、弓矢を置けます。' },
+  { name: '明かり', hint: '敵は明るい所を嫌います（中心ほど強く）。臆病な子は大回り、勇敢な赤い子は突っ切ります。混んだ道も避けます。本とノートの上（高台）に置くと、広く薄く照らします。' },
   { name: 'お菓子', hint: 'お菓子の近くを通った敵は寄ってきてかじります。食べ尽くすと、また枕へ向かいます。' },
 ];
 const SHAPES = {
@@ -42,8 +42,12 @@ const SLIDERS = [
   ['hp', '敵の体力', 1, 10, 1, 2],
   ['range', '弓の届く範囲', 1, 4, 0.1, 2.2],
   ['fire', '弓の連射(発/秒)', 0.5, 5, 0.5, 2],
+  ['highRange', '高台 弓の射程×', 1, 2, 0.1, 1.4],
+  ['highDmg', '高台 弓の威力×', 0.2, 1, 0.1, 0.5],
   ['lightR', '明かりの範囲', 0.6, 2.5, 0.1, 1.9],
   ['lightHate', '明かりの嫌がり度', 0, 20, 1, 11],
+  ['highLightR', '高台 明かり範囲×', 1, 2, 0.1, 1.5],
+  ['highHate', '高台 明かり強さ×', 0.2, 1, 0.1, 0.5],
   ['spread', '個体差の幅', 0, 2, 0.1, 0.8],
   ['timid', '臆病な子(%)', 0, 100, 5, 40],
   ['brave', '勇敢な子(%)', 0, 100, 5, 10],
@@ -165,16 +169,16 @@ function buildMesh(it) {
     g.add(part(G.cyl, lam(0xe8615a), 0.3, 0.55, 0.3, 0.275));
     g.add(part(G.cyl, lam(0xf4d35e), 0.36, 0.12, 0.36, 0.61));
     g.add(part(G.cone, lam(0x4f9dde), 0.3, 0.35, 0.3, 0.85));
-    it.ring = makeRing(0xffffff, 0.35); it.ring.position.y = 0.02; it.ring.visible = false; g.add(it.ring);
-    g.position.set(cx + 0.5, 0, cz + 0.5);
+    it.ring = makeRing(0xffffff, 0.35); it.ring.position.y = 0.02 - (it.high || 0); it.ring.visible = false; g.add(it.ring);
+    g.position.set(cx + 0.5, it.high || 0, cz + 0.5);
   } else if (it.type === 'block') {
     const m = lam(BLOCK_COLORS[it.color % BLOCK_COLORS.length]);
     for (const [x, z] of it.cells) { const b = part(G.box, m, 0.94, 0.5, 0.94, 0.25); b.position.x = x + 0.5; b.position.z = z + 0.5; g.add(b); }
   } else if (it.type === 'light') {
     g.add(part(G.cyl, lam(0xf7f3ea), 0.16, 0.12, 0.16, 0.06));
     g.add(part(G.sph, new THREE.MeshBasicMaterial({ color: 0xfff2a8 }), 0.17, 0.17, 0.17, 0.26));
-    it.disc = new THREE.Mesh(discGeo, new THREE.MeshBasicMaterial({ map: glowTex, transparent: true, depthWrite: false })); it.disc.rotation.x = -Math.PI / 2; it.disc.position.y = 0.015; g.add(it.disc);
-    g.position.set(cx + 0.5, 0, cz + 0.5);
+    it.disc = new THREE.Mesh(discGeo, new THREE.MeshBasicMaterial({ map: glowTex, transparent: true, depthWrite: false })); it.disc.rotation.x = -Math.PI / 2; it.disc.position.y = 0.015 - (it.high || 0); g.add(it.disc);
+    g.position.set(cx + 0.5, it.high || 0, cz + 0.5);
   } else if (it.type === 'candy') {
     it.body = new THREE.Group();
     it.body.add(part(G.cyl, lam(0xf48fb1), 0.3, 0.18, 0.3, 0.09));
@@ -189,7 +193,7 @@ function buildMesh(it) {
     const x0 = Math.min(...xs), x1 = Math.max(...xs) + 1, z0 = Math.min(...zs), z1 = Math.max(...zs) + 1, w = x1 - x0, d = z1 - z0;
     const add = (geo, color, sx, sy, sz, y) => { const m = part(geo, lam(color), sx, sy, sz, y); g.add(m); return m; };
     if (it.kind === 'book') { add(G.box, 0xf3efe2, w - 0.16, 0.2, d - 0.16, 0.1); add(G.box, 0x3f8f8a, w - 0.08, 0.05, d - 0.08, 0.225); }
-    else if (it.kind === 'note') { add(G.box, 0xe9d27a, w - 0.1, 0.12, d - 0.1, 0.06); add(G.box, 0x6b6b6b, 0.08, 0.14, d - 0.2, 0.07).position.x = -w / 2 + 0.14; }
+    else if (it.kind === 'note') { add(G.box, 0xf3efe2, w - 0.16, 0.2, d - 0.16, 0.1); add(G.box, 0xe9d27a, w - 0.1, 0.05, d - 0.1, 0.225); add(G.box, 0x6b6b6b, 0.08, 0.06, d - 0.2, 0.23).position.x = -w / 2 + 0.14; }
     else if (it.kind === 'case') { add(G.box, 0x4f6fb5, w - 0.1, 0.36, d - 0.2, 0.18); add(G.box, 0xd8dbe6, w - 0.3, 0.02, 0.05, 0.37); }
     else if (it.kind === 'mug') { add(G.cyl, 0xf7f3ea, 0.44, 0.7, 0.44, 0.35); add(G.cyl, 0x6b4a2a, 0.37, 0.02, 0.37, 0.705); add(G.box, 0xf7f3ea, 0.3, 0.35, 0.1, 0.38).position.x = 0.5; }
     else { add(G.box, 0xf7f3ea, 0.86, 0.26, 0.6, 0.13); add(G.box, 0x4f9dde, 0.5, 0.28, 0.62, 0.14); }
@@ -198,8 +202,8 @@ function buildMesh(it) {
   it.mesh = g; scene.add(g); refreshItemLook(it);
 }
 function refreshItemLook(it) {
-  if (it.type === 'tower') it.ring.scale.setScalar(P.range);
-  if (it.type === 'light') it.disc.scale.setScalar(P.lightR);
+  if (it.type === 'tower') it.ring.scale.setScalar(towerRange(it));
+  if (it.type === 'light') { it.disc.scale.setScalar(lightR(it)); it.disc.material.opacity = it.high ? Math.max(0.25, P.highHate) : 1; }
   if (it.type === 'candy') {
     it.ring.scale.setScalar(P.candyR);
     const k = Math.max(0, it.hp / P.candyHp);
@@ -209,7 +213,10 @@ function refreshItemLook(it) {
   } else it.mesh.visible = isActive(it);
 }
 let propsOn = true;
-const isActive = (it) => (it.type === 'prop' ? propsOn : it.mode === null || it.mode === mode);
+const PLATFORM_TOP = { book: 0.25, note: 0.25 }; // 上に弓矢と明かりを置ける平らな物（高台）と、その高さ
+const towerRange = (it) => P.range * (it.high ? P.highRange : 1), towerDmg = (it) => (it.high ? P.highDmg : 1);
+const lightR = (it) => P.lightR * (it.high ? P.highLightR : 1), lightPow = (it) => (it.high ? P.highHate : 1);
+const isActive = (it) => (it.type === 'prop' ? propsOn : (it.mode === null || it.mode === mode) && (!it.high || propsOn));
 const isSolid = (it) => isActive(it) && (it.type === 'prop' || it.type === 'block');
 const activeItems = () => items.filter(isActive);
 const cx0 = (it) => it.cells[0][0] + 0.5, cz0 = (it) => it.cells[0][1] + 0.5;
@@ -283,14 +290,14 @@ function rebuildFields() {
   const b = baseB = blockedNodes();
   solid.fill(0);
   for (const it of items) if (isSolid(it)) for (const [x, z] of it.cells) solid[z * N + x] = 1;
-  const lights = mode === 1 ? items.filter((it) => it.type === 'light') : [];
+  const lights = mode === 1 ? items.filter((it) => it.type === 'light' && isActive(it)) : [];
   baseNear = new Uint8Array(GW * GH); lightAmt = new Float32Array(GW * GH);
   for (let j = 0; j < GH; j++) for (let i = 0; i < GW; i++) {
     const x = nodeX(i), z = nodeZ(j), k = j * GW + i;
     // 壁ぎわは少し歩きにくい（べったり張り付かない）
     for (const [di, dj] of NB) { const ni = i + di, nj = j + dj; if (ni >= 0 && nj >= 0 && ni < GW && nj < GH && b[nj * GW + ni]) baseNear[k] = 1; }
     // 明るさ：中心が1、ふちで0。重なった所はいちばん明るい方
-    for (const L of lights) { const v = 1 - Math.hypot(x - cx0(L), z - cz0(L)) / P.lightR; if (v > lightAmt[k]) lightAmt[k] = v; }
+    for (const L of lights) { const v = lightPow(L) * (1 - Math.hypot(x - cx0(L), z - cz0(L)) / lightR(L)); if (v > lightAmt[k]) lightAmt[k] = v; }
   }
   if (mode !== 1) dens.fill(0);
   for (let f = 0; f < FIELDS; f++) buildField(f);
@@ -319,14 +326,22 @@ function cellsFor(t, cx, cz) {
     return [cx + x, cz + z];
   });
 }
-function itemAt(cx, cz, onlyActive) {
-  return items.find((it) => (!onlyActive || isActive(it)) && it.cells.some(([x, z]) => x === cx && z === cz));
-}
+const covers = (it, cx, cz) => it.cells.some(([x, z]) => x === cx && z === cz);
+const propAt = (cx, cz) => items.find((it) => it.type === 'prop' && isActive(it) && covers(it, cx, cz));
+const occupantAt = (cx, cz) => items.find((it) => it.type !== 'prop' && isActive(it) && covers(it, cx, cz));
+const itemAt = (cx, cz) => occupantAt(cx, cz) || propAt(cx, cz);
 function canPlace(t, cx, cz) {
   const cells = cellsFor(t, cx, cz);
   for (const [x, z] of cells) {
     if (x < 0 || z < 0 || x >= N || z >= N) return { ok: false, cells, why: '机の外には置けません' };
-    if (itemAt(x, z, true)) return { ok: false, cells, why: 'そこにはもう置いてあります' };
+    if (occupantAt(x, z)) return { ok: false, cells, why: 'そこにはもう置いてあります' };
+    const pr = propAt(x, z);
+    if (pr) { // 平らな物の上は高台：弓矢と明かりだけ置ける
+      const top = PLATFORM_TOP[pr.kind];
+      if (!top) return { ok: false, cells, why: 'その上には置けません' };
+      if (t !== 'tower' && t !== 'light') return { ok: false, cells, why: '高台に置けるのは弓矢と明かりだけです' };
+      return { ok: true, cells, high: top };
+    }
   }
   if (SHAPES[t] && !pathStillOpen(cells)) return { ok: false, cells, why: '道を完全にはふさげません' };
   return { ok: true, cells };
@@ -335,8 +350,8 @@ function place(t, cx, cz) {
   const c = canPlace(t, cx, cz);
   if (!c.ok) { toast(c.why); return; }
   // 弓矢は全方式共通なので、ほかの方式で同じマスに置いてあった物はどかす
-  if (t === 'tower') for (const o of items.filter((o) => o.type !== 'prop' && !isActive(o) && o.cells.some(([x, z]) => x === cx && z === cz))) { scene.remove(o.mesh); items = items.filter((x) => x !== o); }
-  const it = { cells: c.cells };
+  if (t === 'tower') for (const o of items.filter((o) => o.type !== 'prop' && !isActive(o) && covers(o, cx, cz))) { scene.remove(o.mesh); items = items.filter((x) => x !== o); }
+  const it = { cells: c.cells, high: c.high || 0 };
   if (t === 'tower') Object.assign(it, { type: 'tower', mode: null, cool: 0 });
   else if (t === 'light') Object.assign(it, { type: 'light', mode: 1 });
   else if (t === 'candy') Object.assign(it, { type: 'candy', mode: 2, hp: P.candyHp });
@@ -389,7 +404,7 @@ function stepEnemies(dt) {
   const act = activeItems();
   const candies = mode === 2 ? act.filter((it) => it.type === 'candy' && it.hp > 0) : [];
   const [g0, g1] = gate();
-  const posts = act.filter((it) => it.type === 'tower' || it.type === 'light');
+  const posts = act.filter((it) => (it.type === 'tower' || it.type === 'light') && !it.high);
   for (const e of enemies) {
     if (e.dying) { e.dying += dt; continue; }
     // 目標を決める：近くにお菓子があればそっちへ
@@ -458,19 +473,19 @@ function stepEnemies(dt) {
 // ---------- 弓矢 ----------
 function stepTowers(dt) {
   for (const t of items) {
-    if (t.type !== 'tower') continue;
+    if (t.type !== 'tower' || !isActive(t)) continue;
     t.cool -= dt; if (t.cool > 0) continue;
     const tx = cx0(t), tz = cz0(t);
-    let best = null, bz = -Infinity;
+    let best = null, bz = -Infinity; const range = towerRange(t), dmg = towerDmg(t);
     for (const e of enemies) {
-      if (e.dying || e.incoming >= e.hp) continue;
-      if (Math.hypot(e.x - tx, e.z - tz) > P.range) continue;
+      if (e.dying || e.incoming >= e.hp - 1e-6) continue;
+      if (Math.hypot(e.x - tx, e.z - tz) > range) continue;
       const score = e.z - Math.abs(e.x - PILLOW.x) * 0.3; // 枕に近いものから
       if (score > bz) { bz = score; best = e; }
     }
     if (best && arrows.length < 300) {
-      best.incoming++; t.cool = 1 / P.fire;
-      arrows.push({ x: tx, y: 0.9, z: tz, e: best });
+      best.incoming += dmg; t.cool = 1 / P.fire;
+      arrows.push({ x: tx, y: 0.9 + t.high, z: tz, e: best, dmg });
     } else t.cool = 0;
   }
   for (const a of arrows) {
@@ -478,8 +493,8 @@ function stepTowers(dt) {
     if (e.dying || e.gone) { a.done = true; continue; }
     const dx = e.x - a.x, dy = 0.15 - a.y, dz = e.z - a.z, l = Math.hypot(dx, dy, dz), s = 9 * dt;
     if (l <= s + 0.05) {
-      a.done = true; e.hp--; e.incoming--;
-      if (e.hp <= 0) { e.dying = 0.001; killed++; }
+      a.done = true; e.hp -= a.dmg; e.incoming -= a.dmg;
+      if (e.hp <= 1e-6) { e.dying = 0.001; killed++; }
     } else { a.x += dx / l * s; a.y += dy / l * s; a.z += dz / l * s; a.dx = dx; a.dy = dy; a.dz = dz; }
   }
   arrows = arrows.filter((a) => !a.done);
@@ -582,13 +597,14 @@ function showGhost(cell) {
   for (const it of items) if (it.type === 'tower') it.ring.visible = show && tool === 'tower';
   if (!show) return;
   if (tool === 'erase') {
-    const it = itemAt(cell[0], cell[1], true);
-    (it ? it.cells : [cell]).forEach(([x, z], i) => { const g = ghostCells[i]; g.visible = true; g.position.set(x + 0.5, 0.52, z + 0.5); g.material.color.set(it ? 0xff5a4a : 0x999999); });
+    const it = occupantAt(cell[0], cell[1]);
+    (it ? it.cells : [cell]).forEach(([x, z], i) => { const g = ghostCells[i]; g.visible = true; g.position.set(x + 0.5, 0.52 + (it ? it.high : 0), z + 0.5); g.material.color.set(it ? 0xff5a4a : 0x999999); });
     return;
   }
   const c = canPlace(tool, cell[0], cell[1]);
-  c.cells.forEach(([x, z], i) => { const g = ghostCells[i]; g.visible = true; g.position.set(x + 0.5, 0.03, z + 0.5); g.material.color.set(c.ok ? 0x5fb878 : 0xff5a4a); });
-  const R = tool === 'tower' ? P.range : tool === 'light' ? P.lightR : tool === 'candy' ? P.candyR : 0;
+  c.cells.forEach(([x, z], i) => { const g = ghostCells[i]; g.visible = true; g.position.set(x + 0.5, (c.high || (propAt(x, z) ? 0.75 : 0)) + 0.03, z + 0.5); g.material.color.set(c.ok ? 0x5fb878 : 0xff5a4a); });
+  const hi = { high: c.high };
+  const R = tool === 'tower' ? towerRange(hi) : tool === 'light' ? lightR(hi) : tool === 'candy' ? P.candyR : 0;
   if (R) { ghostRing.visible = true; ghostRing.scale.setScalar(R); ghostRing.position.set(cell[0] + 0.5, 0.03, cell[1] + 0.5); }
 }
 function groundAt(cx, cy) {
@@ -629,7 +645,7 @@ canvas.addEventListener('pointerup', (ev) => {
   if (!pointerDown) return; pointerDown = false;
   const cell = cellFromEvent(ev);
   if (cell && cell[0] >= 0 && cell[1] >= 0 && cell[0] < N && cell[1] < N) {
-    if (tool === 'erase') { const it = itemAt(cell[0], cell[1], true); if (it && it.type === 'prop') toast('机の物は動かせません'); else if (it) removeItem(it); }
+    if (tool === 'erase') { const it = itemAt(cell[0], cell[1]); if (it && it.type === 'prop') toast('机の物は動かせません'); else if (it) removeItem(it); }
     else place(tool, cell[0], cell[1]);
   }
   showGhost(ev.pointerType === 'mouse' ? cell : null);
@@ -682,7 +698,7 @@ document.getElementById('props').onclick = () => {
   if (propsOn) {
     // 机の物と重なる所に置いてあった物はどかし、道がふさがるなら積み木を新しい順に外す
     const props = items.filter((it) => it.type === 'prop');
-    const hit = (it) => it.type !== 'prop' && it.cells.some(([x, z]) => props.some((p) => p.cells.some(([px, pz]) => px === x && pz === z)));
+    const hit = (it) => it.type !== 'prop' && !it.high && it.cells.some(([x, z]) => props.some((p) => p.cells.some(([px, pz]) => px === x && pz === z)));
     let moved = 0;
     for (const it of items.filter(hit)) { scene.remove(it.mesh); moved++; }
     items = items.filter((it) => !hit(it));
@@ -729,7 +745,7 @@ function buildSliders() {
       for (const it of items) refreshItemLook(it);
       if (key === 'tilt') fitCamera();
       if (key === 'spawnW') { fixGate(); buildRim(); }
-      if (['lightR', 'lightHate', 'spread', 'crowd', 'spawnW'].includes(key)) rebuildFields();
+      if (['lightR', 'lightHate', 'spread', 'crowd', 'spawnW', 'highLightR', 'highHate'].includes(key)) rebuildFields();
     };
     row.append(name, inp, out); slidersEl.appendChild(row);
   }
@@ -744,9 +760,9 @@ function preset() {
     const it = { type: 'prop', kind, mode: null, cells }; items.push(it); buildMesh(it);
   }
   rebuildFields();
-  put('tower', 3, 3); put('tower', 7, 2); put('tower', 3, 6); put('tower', 4, 6);
+  put('tower', 3, 3); put('tower', 7, 2); put('tower', 2, 2); put('tower', 3, 6); put('tower', 4, 6);
   put('b2', 3, 1, 0, 0); put('bL', 3, 4, 0, 0); put('b2', 0, 3, 0, 0);
-  put('light', 4, 1, 0, 1); put('light', 0, 3, 0, 1); put('light', 3, 4, 0, 1); put('light', 7, 5, 0, 1);
+  put('light', 4, 1, 0, 1); put('light', 0, 3, 0, 1); put('light', 3, 4, 0, 1); put('light', 5, 6, 0, 1);
   put('candy', 4, 5, 0, 2); put('candy', 0, 4, 0, 2);
 }
 buildSliders(); buildRim(); preset(); setMode(0); fitCamera(); requestAnimationFrame(frame);
