@@ -34,7 +34,7 @@ const TOOLSETS = [
   [['tower', '🏹 弓矢'], ['candy', '🍬 お菓子'], ['erase', '🗑 けす']],
 ];
 const SLIDERS = [
-  ['tilt', '視点の傾き(度)', 0, 45, 1, 30],
+  ['tilt', '視点の傾き(度)', 0, 70, 1, 52],
   ['spin', '視点の回転(度)', 0, 90, 5, 45],
   ['count', '敵の数', 10, 300, 10, 140],
   ['rate', '湧く勢い(匹/秒)', 2, 40, 1, 10],
@@ -62,9 +62,10 @@ for (const s of SLIDERS) P[s[0]] = s[5];
 const SAVE_KEY = 'toy-td-sandbox-tune';
 try {
   const saved = JSON.parse(localStorage.getItem(SAVE_KEY) || '{}');
+  if (saved._v !== 9) delete saved.tilt; // v9で傾きの初期値を変えたので、古い保存値は使わない
   for (const [key, , min, max] of SLIDERS) if (typeof saved[key] === 'number' && saved[key] >= min && saved[key] <= max) P[key] = saved[key];
 } catch (e) { /* 保存が使えない環境では初期値のまま */ }
-const saveTune = () => { try { localStorage.setItem(SAVE_KEY, JSON.stringify(P)); } catch (e) { /* 無視 */ } };
+const saveTune = () => { try { localStorage.setItem(SAVE_KEY, JSON.stringify({ ...P, _v: 9 })); } catch (e) { /* 無視 */ } };
 
 // ---------- 状態 ----------
 let mode = 0, tool = 'tower', rot = 0, timeScale = 1;
