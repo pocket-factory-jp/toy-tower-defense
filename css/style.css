@@ -29,3 +29,5 @@ details summary { padding: 6px 2px; font-size: 14px; }
 #reset { margin-top: 6px; width: 100%; }
 #tools { flex-wrap: wrap; }
 #tools button { flex: 1 1 22%; white-space: nowrap; }
+.row button { white-space: nowrap; }
+#props.on { background: #4f9dde; color: #0d1c2b; font-weight: 400; }

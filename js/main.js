@@ -165,6 +165,17 @@ function buildMesh(it) {
     it.ring = makeRing(0xf48fb1, 0.7); it.ring.position.y = 0.02; g.add(it.ring);
     g.position.set(cx + 0.5, 0, cz + 0.5);
   }
+  else if (it.type === 'prop') {
+    const xs = it.cells.map((c) => c[0]), zs = it.cells.map((c) => c[1]);
+    const x0 = Math.min(...xs), x1 = Math.max(...xs) + 1, z0 = Math.min(...zs), z1 = Math.max(...zs) + 1, w = x1 - x0, d = z1 - z0;
+    const add = (geo, color, sx, sy, sz, y) => { const m = part(geo, lam(color), sx, sy, sz, y); g.add(m); return m; };
+    if (it.kind === 'book') { add(G.box, 0xf3efe2, w - 0.16, 0.2, d - 0.16, 0.1); add(G.box, 0x3f8f8a, w - 0.08, 0.05, d - 0.08, 0.225); }
+    else if (it.kind === 'note') { add(G.box, 0xe9d27a, w - 0.1, 0.12, d - 0.1, 0.06); add(G.box, 0x6b6b6b, 0.08, 0.14, d - 0.2, 0.07).position.x = -w / 2 + 0.14; }
+    else if (it.kind === 'case') { add(G.box, 0x4f6fb5, w - 0.1, 0.36, d - 0.2, 0.18); add(G.box, 0xd8dbe6, w - 0.3, 0.02, 0.05, 0.37); }
+    else if (it.kind === 'mug') { add(G.cyl, 0xf7f3ea, 0.44, 0.7, 0.44, 0.35); add(G.cyl, 0x6b4a2a, 0.37, 0.02, 0.37, 0.705); add(G.box, 0xf7f3ea, 0.3, 0.35, 0.1, 0.38).position.x = 0.5; }
+    else { add(G.box, 0xf7f3ea, 0.86, 0.26, 0.6, 0.13); add(G.box, 0x4f9dde, 0.5, 0.28, 0.62, 0.14); }
+    g.position.set((x0 + x1) / 2, 0, (z0 + z1) / 2);
+  }
   it.mesh = g; scene.add(g); refreshItemLook(it);
 }
 function refreshItemLook(it) {
@@ -178,7 +189,9 @@ function refreshItemLook(it) {
     it.mesh.visible = isActive(it);
   } else it.mesh.visible = isActive(it);
 }
-const isActive = (it) => it.mode === null || it.mode === mode;
+let propsOn = true;
+const isActive = (it) => (it.type === 'prop' ? propsOn : it.mode === null || it.mode === mode);
+const isSolid = (it) => isActive(it) && (it.type === 'prop' || it.type === 'block');
 const activeItems = () => items.filter(isActive);
 const cx0 = (it) => it.cells[0][0] + 0.5, cz0 = (it) => it.cells[0][1] + 0.5;
 
@@ -189,7 +202,7 @@ function blockedNodes(extraCells) {
   const mark = (cx, cz) => {
     for (let j = 0; j < RES; j++) for (let i = 0; i < RES; i++) b[((cz - Z0) * RES + j) * GW + cx * RES + i] = 1;
   };
-  if (mode === 0) for (const it of items) if (it.type === 'block' && it.mode === 0) for (const [x, z] of it.cells) mark(x, z);
+  for (const it of items) if (isSolid(it)) for (const [x, z] of it.cells) mark(x, z);
   if (extraCells) for (const [x, z] of extraCells) mark(x, z);
   return b;
 }
@@ -243,7 +256,7 @@ function buildField(f) {
 function rebuildFields() {
   const b = baseB = blockedNodes();
   solid.fill(0);
-  if (mode === 0) for (const it of items) if (it.type === 'block' && it.mode === 0) for (const [x, z] of it.cells) solid[z * N + x] = 1;
+  for (const it of items) if (isSolid(it)) for (const [x, z] of it.cells) solid[z * N + x] = 1;
   const lights = mode === 1 ? items.filter((it) => it.type === 'light') : [];
   baseNear = new Uint8Array(GW * GH); lightAmt = new Float32Array(GW * GH);
   for (let j = 0; j < GH; j++) for (let i = 0; i < GW; i++) {
@@ -296,7 +309,7 @@ function place(t, cx, cz) {
   const c = canPlace(t, cx, cz);
   if (!c.ok) { toast(c.why); return; }
   // 弓矢は全方式共通なので、ほかの方式で同じマスに置いてあった物はどかす
-  if (t === 'tower') for (const o of items.filter((o) => !isActive(o) && o.cells.some(([x, z]) => x === cx && z === cz))) { scene.remove(o.mesh); items = items.filter((x) => x !== o); }
+  if (t === 'tower') for (const o of items.filter((o) => o.type !== 'prop' && !isActive(o) && o.cells.some(([x, z]) => x === cx && z === cz))) { scene.remove(o.mesh); items = items.filter((x) => x !== o); }
   const it = { cells: c.cells };
   if (t === 'tower') Object.assign(it, { type: 'tower', mode: null, cool: 0 });
   else if (t === 'light') Object.assign(it, { type: 'light', mode: 1 });
@@ -349,7 +362,7 @@ function fieldDir(e) {
 function stepEnemies(dt) {
   const act = activeItems();
   const candies = mode === 2 ? act.filter((it) => it.type === 'candy' && it.hp > 0) : [];
-  const posts = act.filter((it) => it.type !== 'block' && it.type !== 'candy');
+  const posts = act.filter((it) => it.type === 'tower' || it.type === 'light');
   for (const e of enemies) {
     if (e.dying) { e.dying += dt; continue; }
     // 目標を決める：近くにお菓子があればそっちへ
@@ -391,7 +404,7 @@ function stepEnemies(dt) {
       const dx = e.x - cx0(it), dz = e.z - cz0(it), dd = Math.hypot(dx, dz);
       if (dd < r && dd > 1e-6) { e.x += dx / dd * (r - dd); e.z += dz / dd * (r - dd); }
     }
-    if (mode === 0) {
+    {
       const cx = Math.floor(e.x), cz = Math.floor(e.z);
       for (let z = cz - 1; z <= cz + 1; z++) for (let x = cx - 1; x <= cx + 1; x++) {
         if (x < 0 || z < 0 || x >= N || z >= N || !solid[z * N + x]) continue;
@@ -536,7 +549,7 @@ canvas.addEventListener('pointerup', (ev) => {
   if (!pointerDown) return; pointerDown = false;
   const cell = cellFromEvent(ev);
   if (cell && cell[0] >= 0 && cell[1] >= 0 && cell[0] < N && cell[1] < N) {
-    if (tool === 'erase') { const it = itemAt(cell[0], cell[1], true); if (it) removeItem(it); }
+    if (tool === 'erase') { const it = itemAt(cell[0], cell[1], true); if (it && it.type === 'prop') toast('机の物は動かせません'); else if (it) removeItem(it); }
     else place(tool, cell[0], cell[1]);
   }
   showGhost(ev.pointerType === 'mouse' ? cell : null);
@@ -554,6 +567,8 @@ function updateButtons() {
   toolsEl.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b.dataset.tool === tool));
   document.getElementById('start').textContent = running ? '■ とめる' : '▶ スタート';
   document.getElementById('speed').textContent = `速さ ×${timeScale}`;
+  document.getElementById('props').textContent = propsOn ? '障害物 あり' : '障害物 なし';
+  document.getElementById('props').classList.toggle('on', propsOn);
 }
 function setMode(m) {
   mode = m; hintEl.textContent = MODES[m].hint;
@@ -576,10 +591,27 @@ document.getElementById('start').onclick = () => {
   }
   updateButtons();
 };
+document.getElementById('props').onclick = () => {
+  propsOn = !propsOn;
+  if (propsOn) {
+    // 机の物と重なる所に置いてあった物はどかし、道がふさがるなら積み木を新しい順に外す
+    const props = items.filter((it) => it.type === 'prop');
+    const hit = (it) => it.type !== 'prop' && it.cells.some(([x, z]) => props.some((p) => p.cells.some(([px, pz]) => px === x && pz === z)));
+    let moved = 0;
+    for (const it of items.filter(hit)) { scene.remove(it.mesh); moved++; }
+    items = items.filter((it) => !hit(it));
+    const pm = mode; mode = 0;
+    while (!pathStillOpen()) { const b = items.filter((it) => it.type === 'block').pop(); if (!b) break; scene.remove(b.mesh); items = items.filter((it) => it !== b); moved++; }
+    mode = pm;
+    if (moved) toast('机の物と重なる物をどかしました');
+  }
+  for (const it of items) refreshItemLook(it);
+  rebuildFields(); updateButtons();
+};
 document.getElementById('speed').onclick = () => { timeScale = timeScale % 3 + 1; updateButtons(); };
 document.getElementById('clear').onclick = () => {
-  const mine = items.filter((it) => it.mode === mode);
-  const victims = mine.length ? mine : items.filter((it) => it.mode === null);
+  const mine = items.filter((it) => it.mode === mode && it.type !== 'prop');
+  const victims = mine.length ? mine : items.filter((it) => it.type === 'tower');
   if (!victims.length) return;
   for (const it of victims) scene.remove(it.mesh);
   items = items.filter((it) => !victims.includes(it)); rebuildFields();
@@ -607,10 +639,15 @@ document.getElementById('reset').onclick = () => { for (const s of SLIDERS) P[s[
 // ---------- はじめの並び（すぐ見比べられるように少し置いておく） ----------
 function preset() {
   const put = (t, x, z, r = 0, m = 0) => { const pm = mode, pr = rot; mode = m; rot = r; place(t, x, z); mode = pm; rot = pr; };
-  put('tower', 2, 3); put('tower', 5, 3); put('tower', 3, 6); put('tower', 4, 6);
-  put('b3', 1, 2, 0, 0); put('b3', 6, 2, 0, 0); put('b3', 4, 4, 0, 0); put('bL', 1, 5, 0, 0); put('bL', 6, 5, 1, 0);
-  put('light', 1, 4, 0, 1); put('light', 6, 4, 0, 1); put('light', 3, 1, 0, 1); put('light', 4, 1, 0, 1);
-  put('candy', 3, 4, 0, 2); put('candy', 6, 6, 0, 2);
+  const box = (x0, z0, w, d) => { const c = []; for (let z = z0; z < z0 + d; z++) for (let x = x0; x < x0 + w; x++) c.push([x, z]); return c; };
+  for (const [kind, cells] of [['book', box(1, 1, 2, 2)], ['mug', box(6, 1, 1, 1)], ['case', box(4, 3, 3, 1)], ['eraser', box(1, 5, 1, 1)], ['note', box(5, 5, 2, 2)]]) {
+    const it = { type: 'prop', kind, mode: null, cells }; items.push(it); buildMesh(it);
+  }
+  rebuildFields();
+  put('tower', 3, 3); put('tower', 7, 2); put('tower', 3, 6); put('tower', 4, 6);
+  put('b2', 3, 1, 0, 0); put('bL', 3, 4, 0, 0); put('b2', 0, 3, 0, 0);
+  put('light', 4, 1, 0, 1); put('light', 0, 3, 0, 1); put('light', 3, 4, 0, 1); put('light', 7, 5, 0, 1);
+  put('candy', 4, 5, 0, 2); put('candy', 0, 4, 0, 2);
 }
 buildSliders(); preset(); setMode(0); fitCamera(); requestAnimationFrame(frame);
 window.__tb = { P, get items() { return items; }, get enemies() { return enemies; }, get stats() { return { killed, reached, running, toSpawn }; }, place, setMode };
