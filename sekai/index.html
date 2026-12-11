@@ -29,21 +29,21 @@ button.on { background: #f4b942; color: #2a2210; font-weight: 700; }
 <div id="app">
   <div id="stage">
     <canvas id="view"></canvas>
-    <div id="version">世界観の見本 v1</div>
+    <div id="version">世界観の見本 v2</div>
     <div id="cam">
       <button id="rotL" title="左に90度回す">⟲</button>
       <button id="rotR" title="右に90度回す">⟳</button>
     </div>
   </div>
   <div id="panel">
-    <div class="row" id="moods"><span>雰囲気</span></div>
-    <div class="row" id="sizes"><span>広さ</span></div>
+    <div class="row" id="moods"><span>暗さ</span></div>
+    <div class="row"><span>盤面</span><button id="expand">広げる場所をえらぶ</button><button id="resetBoard" style="flex:0 0 7em">最初に戻す</button></div>
     <div class="row" id="opts"><span>表示</span>
-      <button id="grid">マス目</button><button id="aura" class="on">オーラの縁</button><button id="things" class="on">盤面の物</button>
+      <button id="grid">マス目</button><button id="aura" class="on">オーラの縁</button><button id="foes" class="on">敵</button>
     </div>
     <p id="hint"></p>
   </div>
 </div>
-<script type="module" src="main.js?v=1"></script>
+<script type="module" src="main.js?v=2"></script>
 </body>
 </html>

@@ -18,6 +18,7 @@ from mathutils import Euler, Vector
 OUT = Path(sys.argv[1] if len(sys.argv) > 1 else "out")
 OUT.mkdir(parents=True, exist_ok=True)
 random.seed(7)
+ROUND = "--flat" not in sys.argv  # 既定は角を丸める。--flat で以前のカクカク版（見比べ用）
 
 bpy.ops.wm.read_factory_settings(use_empty=True)
 scene = bpy.context.scene
@@ -87,10 +88,14 @@ RUG_B = mat("rug_b", "#f3d9a6", 1.0)
 _parts = []
 
 
-def _finish(o, material, bevel=0.0, seg=1):
+def _finish(o, material, bevel=0.0, seg=1, thin=1.0):
     o.data.materials.append(material)
     for p in o.data.polygons:
         p.use_smooth = False
+    if ROUND:
+        # 角は必ず丸める：指定がなければ細い辺の2割ほど、指定があれば少し太らせて3段で丸く
+        bevel = min(max(bevel * 1.5, thin * 0.2), thin * 0.45, 0.35) if thin >= 0.05 else 0.0
+        seg = 3
     if bevel:
         mod = o.modifiers.new("bevel", "BEVEL")
         mod.width = bevel
@@ -106,18 +111,22 @@ def box(size, loc, material, rot=(0, 0, 0), bevel=0.0, seg=1):
     o = bpy.context.object
     o.scale = size
     bpy.ops.object.transform_apply(scale=True)
-    return _finish(o, material, bevel, seg)
+    return _finish(o, material, bevel, seg, thin=min(size))
 
 
 def cyl(r1, r2, h, at, material, verts=12, bevel=0.0, rot=(0, 0, 0)):
     """at=底の中心。rot で傾けるときは底の中心を支点に傾く。"""
     e = Euler(rot)
     c = Vector(at) + e.to_matrix() @ Vector((0, 0, h / 2))
+    if ROUND and verts >= 10:
+        verts = 20  # 丸い物はちゃんと丸く（6角・8角はデザインなのでそのまま）
     bpy.ops.mesh.primitive_cone_add(vertices=verts, radius1=r1, radius2=r2, depth=h, location=c, rotation=rot)
-    return _finish(bpy.context.object, material, bevel)
+    return _finish(bpy.context.object, material, bevel, thin=min(max(r1, r2) * 1.2, h))
 
 
 def ball(r, loc, material, scale=(1, 1, 1), sub=2):
+    if ROUND:
+        sub = 3 if r * max(scale) >= 0.5 else 2
     bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=sub, radius=r, location=loc)
     o = bpy.context.object
     o.scale = scale
@@ -126,6 +135,8 @@ def ball(r, loc, material, scale=(1, 1, 1), sub=2):
 
 
 def torus(R, r, loc, material, rot=(0, 0, 0), major=12, minor=5):
+    if ROUND:
+        major, minor = max(major, 16), max(minor, 6)
     bpy.ops.mesh.primitive_torus_add(major_segments=major, minor_segments=minor, major_radius=R, minor_radius=r,
                                      location=loc, rotation=rot)
     return _finish(bpy.context.object, material)
@@ -184,6 +195,8 @@ def prop(name):
     o = bpy.context.object
     o.name = name
     o.data.name = name
+    if ROUND:
+        bpy.ops.object.shade_smooth_by_angle(angle=math.radians(38))
     scene.cursor.location = (0, 0, 0)
     bpy.ops.object.origin_set(type="ORIGIN_CURSOR")
     _parts = []
@@ -416,8 +429,6 @@ bpy.ops.object.mode_set(mode="EDIT")
 bpy.ops.mesh.select_all(action="SELECT")
 bpy.ops.mesh.bisect(plane_co=(0, 0, 1.02), plane_no=(0, 0, -1), clear_inner=False, clear_outer=True, use_fill=True)
 bpy.ops.object.mode_set(mode="OBJECT")
-for p in cap.data.polygons:
-    p.use_smooth = False
 for a, zz, r in [(0.3, 1.55, 0.16), (2.2, 1.45, 0.14), (4.1, 1.5, 0.15), (5.4, 1.3, 0.12), (1.2, 1.25, 0.11), (3.2, 1.22, 0.12)]:
     rr = 0.95 * math.sqrt(max(0, 1 - ((zz - 1.0) / 0.71) ** 2)) - 0.02
     ball(r, (rr * math.cos(a), rr * math.sin(a), zz), NIGHTLIGHT, scale=(1, 1, 0.6), sub=1)
@@ -522,6 +533,212 @@ for sx in (-1, 1):
 star_shape(0.9, 0.1, YELLOW, (0, -2.52, 1.9))
 prop("toy_chest")
 
+
+# ============================================================
+# B案（ベッド横の床・月明かり）用：1マス = 約10cm の床の世界
+# ============================================================
+SKIN = mat("skin", "#f2c7a2", 0.9)
+HAIR = mat("hair", "#6b4226", 0.9)
+PAJAMA = mat("pajama", "#9cc3ee", 0.9)
+STONE = mat("stone", "#e9dfc8")
+STONE_D = mat("stone_dark", "#b9ad94")
+DUST = mat("dust", "#6f6880", 1.0)
+BUG_EYE = mat("bug_eye", "#fff2b0", 1.0, glow=1.0)
+GHOST = mat("ghost", "#cfe6ff", 0.6, glow=0.35)
+VOID = mat("void", "#0a0812", 1.0)
+
+# ベッドと眠る子（長さ21=X方向・頭が -X、幅10、部屋側の正面が -Y）
+for sx in (-1, 1):
+    for sy in (-1, 1):
+        box((0.9, 0.9, 1.6), (sx * 9.8, sy * 4.4, 0.8), WOOD_D, bevel=0.06)
+box((21, 10, 1.4), (0, 0, 2.2), WOOD, bevel=0.1)
+box((0.9, 10.4, 8.4), (-10.7, 0, 4.2), WOOD, bevel=0.25, seg=2)
+box((0.9, 10.4, 4.6), (10.7, 0, 2.3), WOOD, bevel=0.25, seg=2)
+for sy in (-1, 1):
+    ball(0.6, (-10.7, sy * 4.9, 8.7), WOOD_D, sub=1)
+    ball(0.5, (10.7, sy * 4.9, 4.9), WOOD_D, sub=1)
+box((20, 9.4, 1.5), (0, 0, 3.6), CREAM, bevel=0.3, seg=2)
+box((4.4, 6.8, 1.1), (-7.6, 0, 4.85), WHITE, bevel=0.45, seg=2)            # まくら
+box((13.8, 9.9, 1.0), (2.9, 0, 4.6), BLANKET, bevel=0.3, seg=2)            # ふとん
+box((1.3, 9.95, 1.05), (-4.2, 0, 4.62), WHITE, bevel=0.3, seg=2)           # 折り返し
+ball(1.0, (1.5, 0.3, 4.9), BLANKET, scale=(5.6, 2.7, 1.25))                # 体のふくらみ
+box((6.4, 0.45, 2.6), (0.2, -5.05, 3.6), BLANKET, bevel=0.15)              # 垂れたふとん
+mesh([(-3.0, -5.25, 2.5), (3.4, -5.25, 2.5), (3.9, -8.6, 0.02), (-3.5, -8.6, 0.02), (-3.0, -4.9, 2.3), (3.4, -4.9, 2.3), (3.9, -8.6, 0.0), (-3.5, -8.6, 0.0)],
+     [(0, 3, 2, 1), (4, 5, 6, 7), (0, 4, 7, 3), (1, 2, 6, 5)], BLANKET)    # 床まで届くすそ（敵の登り口）
+ball(1.45, (-7.3, -0.5, 6.0), SKIN)                                         # 頭
+ball(1.56, (-7.75, 0.15, 6.2), HAIR)                                        # 髪
+for dx in (-0.55, 0.45):
+    box((0.42, 0.08, 0.1), (-7.1 + dx, -1.72, 6.25), DARK, rot=(math.radians(35), 0, 0))
+ball(0.2, (-7.05, -1.88, 5.8), mat("cheek", "#f0a090", 0.9), sub=1)
+cyl(0.5, 0.45, 2.6, (-4.9, -3.3, 4.9), PAJAMA, verts=8, rot=(math.radians(115), 0, 0))  # たれた腕
+ball(0.45, (-4.9, -5.75, 3.65), SKIN, sub=1)
+prop("bed_child")
+
+
+def turret_base():
+    R = math.pi / 8
+    cyl(0.44, 0.40, 0.78, (0, 0, 0), STONE, verts=8, bevel=0.03, rot=(0, 0, R))
+    cyl(0.48, 0.48, 0.12, (0, 0, 0.78), STONE_D, verts=8, bevel=0.02, rot=(0, 0, R))
+    cyl(0.36, 0.36, 0.02, (0, 0, 0.9), DARK, verts=8, rot=(0, 0, R))
+    for i in range(8):
+        a = i * math.pi / 4 + R
+        if abs(math.sin(a) + 0.92) < 0.2:
+            continue  # 正面はあけておく
+        box((0.1, 0.2, 0.16), (0.42 * math.cos(a), 0.42 * math.sin(a), 0.98), STONE, rot=(0, 0, a))
+    for i in range(4):
+        a = math.pi / 4 + i * math.pi / 2
+        box((0.06, 0.06, 0.95), (0.4 * math.cos(a), 0.4 * math.sin(a), 1.36), WOOD)
+    cyl(0.58, 0.55, 0.07, (0, 0, 1.82), RED, verts=8, rot=(0, 0, R))
+    cyl(0.55, 0.0, 0.5, (0, 0, 1.89), RED, verts=8, rot=(0, 0, R))
+    box((0.025, 0.025, 0.36), (0, 0, 2.5), WOOD)
+    box((0.2, 0.02, 0.13), (0.11, 0, 2.6), YELLOW)
+    box((0.3, 0.03, 0.34), (0, -0.44, 0.52), YELLOW)
+    star_shape(0.1, 0.02, RED, (0, -0.46, 0.5))
+    box((0.22, 0.06, 0.3), (0, 0.42, 0.2), WOOD, bevel=0.02)
+
+
+# くまの弓兵が中から撃つタワー
+turret_base()
+ball(0.24, (0, 0.02, 1.02), BEAR, scale=(1, 0.9, 1.1), sub=1)
+ball(0.2, (0, -0.02, 1.4), BEAR)
+ball(0.09, (0, -0.19, 1.36), BEAR_L, sub=1)
+ball(0.028, (0, -0.27, 1.38), DARK, sub=1)
+for sx in (-1, 1):
+    ball(0.08, (sx * 0.15, 0.0, 1.58), BEAR, scale=(1, 0.6, 1), sub=1)
+    ball(0.024, (sx * 0.08, -0.19, 1.46), DARK, sub=1)
+ball(0.07, (-0.2, -0.26, 1.16), BEAR, scale=(1, 2.2, 1), sub=1)
+ball(0.07, (0.18, -0.1, 1.16), BEAR, scale=(1.4, 1.4, 1), sub=1)
+box((0.3, 0.04, 0.09), (0, -0.18, 1.24), RED)
+torus(0.26, 0.018, (-0.2, -0.44, 1.18), WOOD_D, rot=(0, math.pi / 2, 0), major=10, minor=3)
+box((0.012, 0.012, 0.5), (-0.2, -0.36, 1.18), CREAM)
+box((0.02, 0.5, 0.02), (-0.2, -0.5, 1.18), WOOD_L)
+cyl(0.035, 0.0, 0.08, (-0.2, -0.75, 1.18), GREY, verts=4, rot=(math.pi / 2, 0, 0))
+prop("turret_bear")
+
+# ロボットが中から撃つタワー
+turret_base()
+box((0.36, 0.28, 0.36), (0, 0.02, 1.08), TEAL, bevel=0.03)
+box((0.32, 0.26, 0.26), (0, 0, 1.43), GREY, bevel=0.03)
+for sx in (-1, 1):
+    box((0.08, 0.02, 0.08), (sx * 0.08, -0.14, 1.45), ROBOT_EYE)
+    box((0.05, 0.1, 0.1), (sx * 0.18, 0, 1.43), RED)
+box((0.02, 0.02, 0.12), (0, 0, 1.6), METAL)
+ball(0.04, (0, 0, 1.68), RED, sub=1)
+cyl(0.09, 0.11, 0.42, (0.0, -0.12, 1.12), RED, verts=8, rot=(math.pi / 2, 0, 0))
+cyl(0.07, 0.07, 0.02, (0.0, -0.54, 1.12), DARK, verts=8, rot=(math.pi / 2, 0, 0))
+prop("turret_robot")
+
+# ホコリ虫
+d = ball(0.3, (0, 0, 0.32), DUST, sub=2)
+for v in d.data.vertices:
+    v.co = v.co * (0.82 + random.random() * 0.42)
+for sx in (-1, 1):
+    ball(0.055, (sx * 0.11, -0.27, 0.36), BUG_EYE, sub=1)
+    ball(0.06, (sx * 0.14, -0.08, 0.04), DARK, sub=1)
+    ball(0.06, (sx * 0.14, 0.14, 0.04), DARK, sub=1)
+prop("dust_bug")
+
+# お化け
+ball(0.3, (0, 0, 0.78), GHOST, scale=(1, 1, 1.15))
+cyl(0.33, 0.3, 0.42, (0, 0, 0.36), GHOST, verts=10)
+for i in range(5):
+    a = i * 2 * math.pi / 5
+    cyl(0.14, 0.0, 0.24, (0.19 * math.cos(a), 0.19 * math.sin(a), 0.36), GHOST, verts=5, rot=(math.pi, 0, 0))
+for sx in (-1, 1):
+    ball(0.05, (sx * 0.11, -0.27, 0.84), NAVY, scale=(1, 0.6, 1.4), sub=1)
+ball(0.09, (-0.36, -0.05, 0.62), GHOST, scale=(1.3, 0.8, 0.8), sub=1)
+ball(0.09, (0.36, -0.05, 0.66), GHOST, scale=(1.3, 0.8, 0.8), sub=1)
+prop("ghost")
+
+# スリッパ
+box((0.95, 2.3, 0.18), (0, 0, 0.09), CREAM, bevel=0.08, seg=2)
+sl = ball(0.5, (0, -0.5, 0.18), BLUE, scale=(1.0, 1.35, 0.85))
+prop("slipper")
+
+# 木馬
+box((2.6, 0.9, 1.0), (0, 0, 2.1), CREAM, bevel=0.15, seg=2)
+box((0.8, 0.8, 1.5), (-1.3, 0, 2.9), CREAM, rot=(0, math.radians(-25), 0), bevel=0.1)
+box((1.3, 0.75, 0.7), (-1.9, 0, 3.6), CREAM, rot=(0, math.radians(20), 0), bevel=0.1)
+box((0.25, 0.3, 1.3), (-1.0, 0, 3.4), WOOD_D, rot=(0, math.radians(-25), 0))
+for sy in (-1, 1):
+    box((0.12, 0.1, 0.3), (-1.5, sy * 0.25, 4.05), CREAM)
+    ball(0.07, (-2.0, sy * 0.38, 3.75), DARK, sub=1)
+    for sx in (-1, 1):
+        box((0.28, 0.24, 1.6), (sx * 0.95, sy * 0.36, 1.0), CREAM, rot=(0, sx * math.radians(-14), 0))
+    for i in range(5):  # ゆりかごの足（弧を5本の板で）
+        a = math.radians(-36 + i * 18)
+        box((0.95, 0.2, 0.2), (2.75 * math.sin(a), sy * 0.36, 2.9 - 2.75 * math.cos(a)), RED, rot=(0, -a, 0))
+box((1.0, 0.96, 0.25), (0.1, 0, 2.65), RED, bevel=0.06)
+box((0.2, 0.2, 0.9), (1.4, 0, 2.2), WOOD_D, rot=(0, math.radians(35), 0))
+prop("rocking_horse")
+
+# ドア（-Y 正面、幅9・高さ20）
+box((9.8, 0.5, 20.4), (0, -0.05, 10.2), WHITE, bevel=0.06)
+box((8.6, 0.3, 19.6), (0, -0.25, 9.8), WOOD_L, bevel=0.05)
+for zc, hh in [(14.0, 8.5), (4.8, 7.0)]:
+    box((6.4, 0.1, hh), (0, -0.42, zc), WOOD, bevel=0.05)
+ball(0.45, (3.3, -0.75, 9.6), YELLOW, sub=1)
+box((9.4, 0.25, 0.12), (0, -0.3, 0.06), VOID)
+prop("door")
+
+# 洋服だんす（片方の戸が少しあいて中がまっくら。敵の出どころ）
+box((12, 5, 19), (0, -2.5, 10.2), WOOD, bevel=0.12)
+box((12.5, 5.4, 0.6), (0, -2.6, 19.9), WOOD_D, bevel=0.1)
+for sx in (-1, 1):
+    box((0.8, 0.8, 0.8), (sx * 5.3, -0.7, 0.4), WOOD_D)
+    box((0.8, 0.8, 0.8), (sx * 5.3, -4.4, 0.4), WOOD_D)
+box((11.0, 0.2, 17.6), (0, -5.02, 10.2), VOID)
+box((5.5, 0.3, 17.6), (-2.75, -5.15, 10.2), WOOD_L, bevel=0.06)
+ball(0.3, (-0.8, -5.45, 10.0), YELLOW, sub=1)
+dr = box((5.5, 0.3, 17.6), (2.75 + 2.75 * (1 - math.cos(math.radians(38))), -5.15 - 2.75 * math.sin(math.radians(38)), 10.2), WOOD_L,
+         rot=(0, 0, math.radians(38)), bevel=0.06)
+box((11.2, 0.3, 0.12), (0, -5.0, 0.86), VOID)
+prop("wardrobe")
+
+# 本だな
+box((10, 3.4, 0.5), (0, -1.7, 0.25), WOOD, bevel=0.05)
+for sx in (-1, 1):
+    box((0.5, 3.4, 16), (sx * 4.75, -1.7, 8), WOOD, bevel=0.05)
+box((10, 0.3, 16), (0, -0.15, 8), WOOD_D)
+cols = [RED, BLUE, YELLOW, GREEN, PURPLE, ORANGE, TEAL, CREAM, PINK]
+for k, zs in enumerate([4.0, 8.0, 12.0, 16.0]):
+    box((10, 3.4, 0.4), (0, -1.7, zs - 0.2), WOOD, bevel=0.05)
+    if k == 3:
+        break
+    x = -4.3
+    while x < 4.0 - (2.6 if k == 1 else 0):
+        t = 0.4 + random.random() * 0.35
+        hgt = 2.3 + random.random() * 1.0
+        box((t, 2.4, hgt), (x + t / 2, -1.9, zs + hgt / 2), random.choice(cols), bevel=0.03)
+        x += t + 0.04
+ball(1.0, (3.0, -1.8, 9.0), BLUE, sub=2)
+prop("bookcase")
+
+# 学習机といす・ナイトテーブル
+box((14, 7, 0.6), (0, -3.5, 7.4), WOOD_L, bevel=0.08)
+for sx in (-1, 1):
+    box((0.7, 6.4, 7.1), (sx * 6.5, -3.5, 3.55), WOOD)
+box((4.4, 6.2, 4.6), (4.2, -3.5, 4.8), WOOD, bevel=0.05)
+for zc in (6.0, 3.9):
+    box((3.8, 0.2, 1.7), (4.2, -6.65, zc), WOOD_L, bevel=0.04)
+    ball(0.22, (4.2, -6.85, zc), YELLOW, sub=1)
+box((13.4, 0.4, 4), (0, -0.3, 5.0), WOOD)
+prop("desk_small")
+box((4.4, 4.4, 0.5), (0, 0, 4.4), TEAL, bevel=0.1)
+for sx in (-1, 1):
+    for sy in (-1, 1):
+        box((0.5, 0.5, 4.2 if sy < 0 else 9.5), (sx * 1.8, sy * 1.8, 2.1 if sy < 0 else 4.75), WOOD_L, bevel=0.04)
+box((4.1, 0.5, 2.6), (0, 1.8, 7.9), TEAL, bevel=0.1)
+prop("chair")
+box((5, 5, 5.2), (0, 0, 2.9), WOOD, bevel=0.1)
+box((5.4, 5.4, 0.4), (0, 0, 5.7), WOOD_D, bevel=0.08)
+for sx in (-1, 1):
+    for sy in (-1, 1):
+        box((0.6, 0.6, 0.4), (sx * 2.0, sy * 2.0, 0.2), WOOD_D)
+box((4.2, 0.2, 1.9), (0, -2.55, 4.1), WOOD_L, bevel=0.04)
+ball(0.25, (0, -2.8, 4.1), YELLOW, sub=1)
+prop("nightstand")
+
 # ---------- 書き出し ----------
 tris = 0
 for o in PROPS:
@@ -543,9 +760,9 @@ world = bpy.data.worlds.new("w")
 scene.world = world
 world.use_nodes = True
 world.node_tree.nodes["Background"].inputs["Color"].default_value = (*srgb("#f4f2ec"), 1)
-world.node_tree.nodes["Background"].inputs["Strength"].default_value = 0.7
+world.node_tree.nodes["Background"].inputs["Strength"].default_value = 0.55
 sun_d = bpy.data.lights.new("sun", "SUN")
-sun_d.energy = 3.2
+sun_d.energy = 2.6
 sun_d.angle = math.radians(8)
 sun = bpy.data.objects.new("sun", sun_d)
 sun.rotation_euler = (math.radians(50), 0, math.radians(35))
@@ -570,23 +787,28 @@ def shoot(names, cols, pitch, fname, wall=()):
         o.location = ((i % cols - (cols - 1) / 2) * pitch, -(i // cols - (rows - 1) / 2) * pitch, 0)
         if n in wall:
             o.rotation_euler = (0, 0, math.radians(-25))
-    target = Vector((0, 0, pitch * 0.2))
+    target = Vector((0, 0, pitch * 0.3))
     a, e, d = math.radians(-62), math.radians(36), 200
     cam.location = target + Vector((d * math.cos(e) * math.cos(a), d * math.cos(e) * math.sin(a), d * math.sin(e)))
     cam.rotation_euler = (target - cam.location).to_track_quat("-Z", "Y").to_euler()
     cam_d.ortho_scale = cols * pitch * 1.12
     cam_d.clip_end = 1000
     scene.render.resolution_x = 1600
-    scene.render.resolution_y = int(1600 * (rows * 0.62 + 0.5) / cols)
+    scene.render.resolution_y = int(1600 * (rows * 0.62 + 0.75) / cols)
     scene.render.filepath = str(OUT / fname)
     bpy.ops.render.render(write_still=True)
     for o in PROPS:
         o.rotation_euler = (0, 0, 0)
 
 
+if "--compare" in sys.argv:
+    shoot(["teddy", "mug", "book_stack", "desk_lamp", "rocket", "robot", "globe", "toy_car"], 4, 4.6, "sheet_compare.png")
+    sys.exit(0)
 small = ["book_red", "book_blue", "notebook", "pencil_case", "mug", "pillow", "eraser", "ruler", "crayons", "desk_lamp",
          "pencil_cup", "book_stack", "book_row", "globe", "teddy", "robot", "rocket", "toy_car", "ring_stacker", "ball",
          "drum", "mushroom_light", "alarm_clock", "star"]
 shoot(small, 6, 5.2, "sheet_small.png")
-big = ["window", "shelf", "poster_space", "poster_hills", "bed", "rug", "toy_chest"]
-shoot(big, 4, 21, "sheet_big.png", wall=("window", "shelf", "poster_space", "poster_hills"))
+big = ["window", "shelf", "poster_space", "poster_hills", "bed", "rug", "toy_chest", "bed_child", "door", "wardrobe", "bookcase",
+       "desk_small", "chair", "nightstand", "rocking_horse"]
+shoot(big, 5, 24, "sheet_big.png", wall=("window", "shelf", "poster_space", "poster_hills", "door", "wardrobe", "bookcase", "desk_small"))
+shoot(["turret_bear", "turret_robot", "dust_bug", "ghost", "slipper"], 5, 2.6, "sheet_chara.png")
