@@ -8,7 +8,7 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #171d33; col
 #stats { position: absolute; left: 8px; top: 8px; font-size: 13px; line-height: 1.5; background: rgba(15,20,40,.6);
   padding: 4px 8px; border-radius: 8px; pointer-events: none; white-space: pre-line; }
 #version { position: absolute; right: 8px; top: 8px; font-size: 12px; opacity: .75; pointer-events: none; }
-#toast { position: absolute; left: 50%; bottom: 54px; transform: translateX(-50%); background: rgba(15,20,40,.85);
+#toast { position: absolute; left: 50%; bottom: 100px; transform: translateX(-50%); background: rgba(15,20,40,.85);
   padding: 6px 12px; border-radius: 999px; font-size: 13px; opacity: 0; transition: opacity .25s; pointer-events: none; white-space: nowrap; }
 #toast.show { opacity: 1; }
 #panel { flex: 0 0 auto; max-height: 58dvh; overflow-y: auto; padding: 8px 8px calc(8px + env(safe-area-inset-bottom));
@@ -33,3 +33,11 @@ details summary { padding: 6px 2px; font-size: 14px; }
 #props.on { background: #4f9dde; color: #0d1c2b; font-weight: 400; }
 #cam { position: absolute; right: 6px; bottom: 6px; display: flex; gap: 4px; }
 #cam button { min-height: 36px; min-width: 36px; padding: 4px 8px; font-size: 14px; background: rgba(51,61,102,.85); }
+#confirm { position: absolute; left: 6px; right: 6px; bottom: 48px; display: flex; gap: 4px; justify-content: center; }
+#confirm[hidden], #slow[hidden], #cRot[hidden] { display: none; }
+#confirm button { min-height: 40px; min-width: 40px; padding: 4px 8px; font-size: 17px; background: rgba(51,61,102,.92); }
+#confirm #cNo { order: 0; background: #7a4a55; }
+#confirm #cRot { order: 8; }
+#confirm #cOk { order: 9; background: #5fb878; color: #10210f; font-weight: 700; min-width: 64px; }
+#confirm #cOk:disabled { background: #6b6f80; color: #c9c9c9; }
+#slow { position: absolute; left: 8px; top: 62px; font-size: 12px; background: rgba(244,185,66,.9); color: #2a2210; padding: 2px 8px; border-radius: 999px; pointer-events: none; }

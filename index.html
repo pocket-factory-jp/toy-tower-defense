@@ -4,15 +4,22 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
 <title>Toy Tower Defense おためし箱</title>
-<link rel="stylesheet" href="css/style.css?v=9">
+<link rel="stylesheet" href="css/style.css?v=10">
 </head>
 <body>
 <div id="app">
   <div id="stage">
     <canvas id="view"></canvas>
     <div id="stats"></div>
-    <div id="version">おためし箱 v9</div>
+    <div id="version">おためし箱 v10</div>
     <div id="toast"></div>
+    <div id="slow" hidden>ゆっくり中</div>
+    <div id="confirm" hidden>
+      <button id="cNo" title="取消">×</button>
+      <button data-n="0"></button><button data-n="1"></button><button data-n="2"></button><button data-n="3"></button>
+      <button id="cRot" title="積み木を回す">⟳</button>
+      <button id="cOk" title="確定">✓</button>
+    </div>
     <div id="cam">
       <button id="rotL" title="左に90度回す">⟲</button>
       <button id="rotR" title="右に90度回す">⟳</button>
@@ -43,6 +50,6 @@
     </details>
   </div>
 </div>
-<script type="module" src="js/main.js?v=9"></script>
+<script type="module" src="js/main.js?v=10"></script>
 </body>
 </html>

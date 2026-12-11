@@ -36,6 +36,7 @@ const TOOLSETS = [
 const SLIDERS = [
   ['tilt', '視点の傾き(度)', 0, 70, 1, 52],
   ['spin', '視点の回転(度)', 0, 90, 5, 45],
+  ['slow', '置くときの時間の速さ', 0.1, 1, 0.1, 0.3],
   ['count', '敵の数', 10, 300, 10, 140],
   ['rate', '湧く勢い(匹/秒)', 2, 40, 1, 10],
   ['spawnW', '湧き口の広さ', 1, 8, 0.5, 6],
@@ -350,7 +351,7 @@ function canPlace(t, cx, cz) {
 }
 function place(t, cx, cz) {
   const c = canPlace(t, cx, cz);
-  if (!c.ok) { toast(c.why); return; }
+  if (!c.ok) { toast(c.why); return false; }
   // 弓矢は全方式共通なので、ほかの方式で同じマスに置いてあった物はどかす
   if (t === 'tower') for (const o of items.filter((o) => o.type !== 'prop' && !isActive(o) && covers(o, cx, cz))) { scene.remove(o.mesh); items = items.filter((x) => x !== o); }
   const it = { cells: c.cells, high: c.high || 0 };
@@ -359,6 +360,7 @@ function place(t, cx, cz) {
   else if (t === 'candy') Object.assign(it, { type: 'candy', mode: 2, hp: P.candyHp });
   else Object.assign(it, { type: 'block', mode: 0, color: nextColor++ });
   items.push(it); buildMesh(it); rebuildFields();
+  return true;
 }
 function removeItem(it) {
   scene.remove(it.mesh); items = items.filter((x) => x !== it); rebuildFields();
@@ -542,7 +544,11 @@ function draw() {
 let last = performance.now();
 function frame(now) {
   const real = Math.min(0.1, (now - last) / 1000); stepView(real);
-  let dt = real * timeScale; last = now;
+  // 置き場所を選んでいる間は時間をゆっくりにする
+  const aiming = !!pending || (!!tool && pointerDown) || (!!tool && !!hoverCell && inBoard(hoverCell) && now - lastAim < 1500);
+  const slow = aiming && (enemies.length || toSpawn) && P.slow < 1;
+  slowEl.hidden = !slow;
+  let dt = real * timeScale * (slow ? P.slow : 1); last = now;
   while (dt > 1e-5) { const h = Math.min(dt, 1 / 40); step(h); dt -= h; }
   draw(); requestAnimationFrame(frame);
 }
@@ -591,14 +597,48 @@ function cellFromEvent(ev) {
   return [Math.floor(p.x), Math.floor(p.z)];
 }
 let pointerDown = false, hoverCell = null;
+let pending = null;   // スマホの仮置き：{ cell }。✓で確定するまで置かれない
+let lastAim = 0;      // 最後に狙いを動かした時刻（置いている間は時間をゆっくりにする）
+// 新しい通り道の下見（点々）
+const pathDots = new THREE.InstancedMesh(new THREE.CircleGeometry(0.09, 10), flat(0xffffff, 0.9), 400);
+pathDots.count = 0; pathDots.frustumCulled = false; pathDots.renderOrder = 5; scene.add(pathDots);
+let previewKey = '';
+function previewPath(extraCells, extraLight) {
+  const key = JSON.stringify([mode, propsOn, items.length, extraCells, extraLight, P.spawnW]);
+  if (key === previewKey) return; previewKey = key;
+  pathDots.count = 0;
+  const b = blockedNodes(extraCells), cost = new Float32Array(GW * GH);
+  for (let j = 0; j < GH; j++) for (let i = 0; i < GW; i++) {
+    const k = j * GW + i; let lit = lightAmt ? lightAmt[k] : 0;
+    if (extraLight) lit = Math.max(lit, lightPow(extraLight) * (1 - Math.hypot(nodeX(i) - extraLight.x, nodeZ(j) - extraLight.z) / lightR(extraLight)));
+    cost[k] = 1 + (baseNear ? baseNear[k] * 0.6 : 0) + lit * P.lightHate;
+  }
+  const d = dijkstra(b, cost), [g0, g1] = gate();
+  let n = 0;
+  for (const fx of [0.2, 0.5, 0.8]) { // 湧き口の左・中・右から、枕までたどる
+    let i = Math.min(GW - 1, Math.max(0, Math.floor((g0 + (g1 - g0) * fx) * RES))), j = 1;
+    if (d[j * GW + i] === Infinity) continue;
+    for (let guard = 0; guard < 300 && d[j * GW + i] > 0 && n < 400; guard++) {
+      let best = d[j * GW + i], bi = 0, bj = 0;
+      for (const [di, dj] of NB) { if (!canStep(b, i, j, di, dj)) continue; const v = d[(j + dj) * GW + i + di]; if (v < best) { best = v; bi = di; bj = dj; } }
+      if (!bi && !bj) break; i += bi; j += bj;
+      if (guard % 2 === 0) { dummy.position.set(nodeX(i), 0.04, nodeZ(j)); dummy.rotation.set(-Math.PI / 2, 0, 0); dummy.scale.setScalar(1); dummy.updateMatrix(); pathDots.setMatrixAt(n++, dummy.matrix); }
+    }
+  }
+  dummy.rotation.set(0, 0, 0);
+  pathDots.count = n; pathDots.instanceMatrix.needsUpdate = true;
+}
+function hidePreview() { pathDots.count = 0; previewKey = ''; }
 function showGhost(cell) {
   hoverCell = cell;
   for (const g of ghostCells) g.visible = false; ghostRing.visible = false;
-  const show = !!cell && cell[0] >= -1 && cell[1] >= -1 && cell[0] <= N && cell[1] <= N;
+  const show = !!tool && !!cell && cell[0] >= -1 && cell[1] >= -1 && cell[0] <= N && cell[1] <= N;
   grid.visible = show;
   for (const it of items) if (it.type === 'tower') it.ring.visible = show && tool === 'tower';
-  if (!show) return;
+  if (!show) { hidePreview(); return; }
+  lastAim = performance.now();
   if (tool === 'erase') {
+    hidePreview();
     const it = occupantAt(cell[0], cell[1]);
     (it ? it.cells : [cell]).forEach(([x, z], i) => { const g = ghostCells[i]; g.visible = true; g.position.set(x + 0.5, 0.52 + (it ? it.high : 0), z + 0.5); g.material.color.set(it ? 0xff5a4a : 0x999999); });
     return;
@@ -608,7 +648,51 @@ function showGhost(cell) {
   const hi = { high: c.high };
   const R = tool === 'tower' ? towerRange(hi) : tool === 'light' ? lightR(hi) : tool === 'candy' ? P.candyR : 0;
   if (R) { ghostRing.visible = true; ghostRing.scale.setScalar(R); ghostRing.position.set(cell[0] + 0.5, 0.03, cell[1] + 0.5); }
+  // 置いたら通り道がどう変わるかを点々で見せる（積み木と明かり）
+  if (c.ok && SHAPES[tool]) previewPath(c.cells, null);
+  else if (c.ok && tool === 'light') previewPath(null, { x: cell[0] + 0.5, z: cell[1] + 0.5, high: c.high });
+  else hidePreview();
 }
+// ---- 仮置き（スマホ）：タップで仮に置き、動かして、✓で確定 ----
+const confirmEl = document.getElementById('confirm');
+const inBoard = (c) => c && c[0] >= 0 && c[1] >= 0 && c[0] < N && c[1] < N;
+const clampCell = (c) => [Math.max(0, Math.min(N - 1, c[0])), Math.max(0, Math.min(N - 1, c[1]))];
+const NUDGE = [[1, 0], [-1, 0], [0, 1], [0, -1]], ARROWS = ['→', '↘', '↓', '↙', '←', '↖', '↑', '↗'];
+function setPending(cell) {
+  pending = cell ? { cell } : null;
+  confirmEl.hidden = !pending;
+  showGhost(pending ? pending.cell : null);
+  if (!pending) return;
+  // 矢印ボタンは、いまの視点で盤のどの向きに動くかに合わせて描く
+  const o = __tb.screenOf(cell[0] + 0.5, cell[1] + 0.5);
+  confirmEl.querySelectorAll('[data-n]').forEach((b) => {
+    const [dx, dz] = NUDGE[+b.dataset.n], q = __tb.screenOf(cell[0] + 0.5 + dx, cell[1] + 0.5 + dz);
+    const a = Math.atan2(q.y - o.y, q.x - o.x); b.textContent = ARROWS[((Math.round(a / (Math.PI / 4)) % 8) + 8) % 8]; b.dataset.ang = a;
+  });
+  [...confirmEl.querySelectorAll('[data-n]')].sort((a, b) => Math.cos(+a.dataset.ang) - Math.cos(+b.dataset.ang)).forEach((b, i) => { b.style.order = i + 1; });
+  document.getElementById('cRot').hidden = !SHAPES[tool];
+  const ok = tool === 'erase' ? !!occupantAt(cell[0], cell[1]) : canPlace(tool, cell[0], cell[1]).ok;
+  document.getElementById('cOk').disabled = !ok;
+}
+function commit(cell) { // 確定。成功したら true
+  if (!tool || !inBoard(cell)) return false;
+  if (tool === 'erase') { const it = itemAt(cell[0], cell[1]); if (it && it.type === 'prop') { toast('机の物は動かせません'); return false; } if (!it) return false; removeItem(it); return true; }
+  return place(tool, cell[0], cell[1]);
+}
+function cancelPlacing(dropTool) { setPending(null); if (dropTool) { tool = null; updateButtons(); } showGhost(null); }
+confirmEl.querySelectorAll('[data-n]').forEach((b) => { b.onclick = () => { if (!pending) return; const [dx, dz] = NUDGE[+b.dataset.n]; setPending(clampCell([pending.cell[0] + dx, pending.cell[1] + dz])); }; });
+document.getElementById('cOk').onclick = () => { if (pending && commit(pending.cell)) setPending(null); else if (pending) setPending(pending.cell); };
+document.getElementById('cNo').onclick = () => cancelPlacing(false);
+document.getElementById('cRot').onclick = () => { rot = (rot + 1) % 4; if (pending) setPending(pending.cell); };
+window.addEventListener('keydown', (ev) => {
+  if (ev.target && /INPUT|TEXTAREA/.test(ev.target.tagName) && ev.target.type !== 'range') return;
+  const k = ev.key.toLowerCase();
+  if (k === 'escape') cancelPlacing(true);
+  else if (k === 'q') view.yawTo -= Math.PI / 2;
+  else if (k === 'e') view.yawTo += Math.PI / 2;
+  else if (k === 'r') { rot = (rot + 1) % 4; if (pending) setPending(pending.cell); else showGhost(hoverCell); }
+  else if (k === 'enter' && pending) document.getElementById('cOk').click();
+});
 function groundAt(cx, cy) {
   const r = canvas.getBoundingClientRect();
   ray.setFromCamera(new THREE.Vector2(((cx - r.left) / r.width) * 2 - 1, -((cy - r.top) / r.height) * 2 + 1), camera);
@@ -621,39 +705,52 @@ const touches = new Map(); // 指やマウスの現在位置
 let camDrag = null;         // 視点操作中（置く操作はしない）
 const mid = () => { const [a, b] = [...touches.values()]; return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, d: Math.hypot(a.x - b.x, a.y - b.y) || 1 }; };
 canvas.addEventListener('contextmenu', (ev) => ev.preventDefault());
+let press = null; // 押し始めの位置（タップかドラッグかの見分け用）
+const cellAt = (x, y) => { const g = groundAt(x, y); return g ? [Math.floor(g.x), Math.floor(g.z)] : null; };
 canvas.addEventListener('pointerdown', (ev) => {
   canvas.setPointerCapture(ev.pointerId); touches.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
-  if (ev.pointerType === 'mouse' && ev.button !== 0) { // 右・中ボタンのドラッグで移動
-    pointerDown = false; camDrag = { g: groundAt(ev.clientX, ev.clientY) }; showGhost(null); ev.preventDefault(); return;
+  const mouse = ev.pointerType === 'mouse';
+  if (mouse && ev.button !== 0) { // 右・中ボタン：ドラッグで移動、動かさず離せば取消
+    pointerDown = false; camDrag = { g: groundAt(ev.clientX, ev.clientY), x: ev.clientX, y: ev.clientY, moved: false, right: ev.button === 2 }; ev.preventDefault(); return;
   }
-  if (touches.size === 2) { // 指2本でズームと移動
-    pointerDown = false; showGhost(null); const m = mid(); camDrag = { g: groundAt(m.x, m.y), d: m.d }; return;
+  if (touches.size === 2) { // 指2本でズームと移動（仮置きはそのまま残す）
+    pointerDown = false; press = null; const m = mid(); camDrag = { g: groundAt(m.x, m.y), d: m.d }; return;
   }
   if (camDrag) return;
-  pointerDown = true; showGhost(cellFromEvent(ev));
+  pointerDown = true; press = { x: ev.clientX, y: ev.clientY, drag: false, mouse };
+  if (mouse) showGhost(cellFromEvent(ev));
+  else if (tool) { const c = cellFromEvent(ev); if (inBoard(c)) setPending(c); }
 });
 canvas.addEventListener('pointermove', (ev) => {
   if (touches.has(ev.pointerId)) touches.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
   if (camDrag) {
     if (touches.size >= 2) { const m = mid(); view.zoom *= m.d / camDrag.d; camDrag.d = m.d; fitCamera(); panSoThat(camDrag.g, m.x, m.y); }
-    else if (touches.size === 1 && ev.pointerType === 'mouse') panSoThat(camDrag.g, ev.clientX, ev.clientY);
+    else if (touches.size === 1 && ev.pointerType === 'mouse') {
+      if (Math.hypot(ev.clientX - camDrag.x, ev.clientY - camDrag.y) > 5) camDrag.moved = true;
+      if (camDrag.moved) panSoThat(camDrag.g, ev.clientX, ev.clientY);
+    }
     return;
   }
-  if (pointerDown || ev.pointerType === 'mouse') showGhost(cellFromEvent(ev));
+  if (ev.pointerType === 'mouse') { showGhost(cellFromEvent(ev)); return; }
+  if (!pointerDown || !press || !tool) return;
+  if (Math.hypot(ev.clientX - press.x, ev.clientY - press.y) > 10) press.drag = true;
+  // 指でなぞっている間は、指に隠れないよう少し上のマスを指す
+  if (press.drag) { const c = cellAt(ev.clientX, ev.clientY - 56); if (c) setPending(clampCell(c)); }
 });
 canvas.addEventListener('pointerup', (ev) => {
   touches.delete(ev.pointerId);
-  if (camDrag) { if (touches.size === 0) camDrag = null; return; }
-  if (!pointerDown) return; pointerDown = false;
-  const cell = cellFromEvent(ev);
-  if (cell && cell[0] >= 0 && cell[1] >= 0 && cell[0] < N && cell[1] < N) {
-    if (tool === 'erase') { const it = itemAt(cell[0], cell[1]); if (it && it.type === 'prop') toast('机の物は動かせません'); else if (it) removeItem(it); }
-    else place(tool, cell[0], cell[1]);
+  if (camDrag) {
+    if (touches.size === 0) { if (camDrag.right && !camDrag.moved) cancelPlacing(true); camDrag = null; }
+    return;
   }
-  showGhost(ev.pointerType === 'mouse' ? cell : null);
+  if (!pointerDown) return; pointerDown = false;
+  if (ev.pointerType === 'mouse') { // マウスは左クリックでそのまま確定
+    const cell = cellFromEvent(ev); commit(cell); previewKey = ''; showGhost(cell);
+  }
+  press = null;
 });
-canvas.addEventListener('pointercancel', (ev) => { touches.delete(ev.pointerId); if (touches.size === 0) camDrag = null; pointerDown = false; showGhost(null); });
-canvas.addEventListener('pointerleave', () => { if (!pointerDown) showGhost(null); });
+canvas.addEventListener('pointercancel', (ev) => { touches.delete(ev.pointerId); if (touches.size === 0) camDrag = null; pointerDown = false; press = null; });
+canvas.addEventListener('pointerleave', (ev) => { if (ev.pointerType === 'mouse' && !pointerDown) showGhost(null); });
 canvas.addEventListener('wheel', (ev) => { ev.preventDefault(); zoomAt(Math.exp(-ev.deltaY * 0.0015), ev.clientX, ev.clientY); }, { passive: false });
 document.getElementById('rotL').onclick = () => { view.yawTo -= Math.PI / 2; };
 document.getElementById('rotR').onclick = () => { view.yawTo += Math.PI / 2; };
@@ -662,6 +759,7 @@ document.getElementById('zoomOut').onclick = () => { const r = canvas.getBoundin
 document.getElementById('viewReset').onclick = resetView;
 
 // ---------- ボタン類 ----------
+const slowEl = document.getElementById('slow');
 const statsEl = document.getElementById('stats'), toastEl = document.getElementById('toast');
 let toastTimer = 0;
 function toast(msg, ms = 1800) { toastEl.textContent = msg; toastEl.classList.add('show'); clearTimeout(toastTimer); toastTimer = setTimeout(() => toastEl.classList.remove('show'), ms); }
@@ -679,10 +777,11 @@ function setMode(m) {
   toolsEl.innerHTML = '';
   for (const [id, label] of TOOLSETS[m]) {
     const b = document.createElement('button'); b.textContent = label; b.dataset.tool = id;
-    b.onclick = () => { if (id === 'rot') { rot = (rot + 1) % 4; toast('積み木の向きを変えました'); } else tool = id; updateButtons(); };
+    b.onclick = () => { if (id === 'rot') { rot = (rot + 1) % 4; toast('積み木の向きを変えました'); } else tool = tool === id ? null : id; setPending(pending && tool ? pending.cell : null); updateButtons(); };
     toolsEl.appendChild(b);
   }
-  if (!TOOLSETS[m].some(([id]) => id === tool)) tool = 'tower';
+  if (tool && !TOOLSETS[m].some(([id]) => id === tool)) tool = 'tower';
+  if (typeof setPending === 'function' && pending) setPending(null);
   for (const it of items) { if (it.type === 'candy') it.hp = P.candyHp; refreshItemLook(it); }
   rebuildFields(); updateButtons();
 }
@@ -768,4 +867,4 @@ function preset() {
   put('candy', 4, 5, 0, 2); put('candy', 0, 4, 0, 2);
 }
 buildSliders(); buildRim(); preset(); setMode(0); fitCamera(); requestAnimationFrame(frame);
-window.__tb = { P, get items() { return items; }, get enemies() { return enemies; }, view, screenOf(x, z) { const q = new THREE.Vector3(x, 0, z).project(camera), r = canvas.getBoundingClientRect(); return { x: r.left + (q.x + 1) / 2 * r.width, y: r.top + (1 - q.y) / 2 * r.height }; }, get stats() { return { killed, reached, running, toSpawn }; }, place, setMode };
+window.__tb = { P, dots: () => pathDots.count, tool: () => tool, pending: () => pending && pending.cell, get items() { return items; }, get enemies() { return enemies; }, view, screenOf(x, z) { const q = new THREE.Vector3(x, 0, z).project(camera), r = canvas.getBoundingClientRect(); return { x: r.left + (q.x + 1) / 2 * r.width, y: r.top + (1 - q.y) / 2 * r.height }; }, get stats() { return { killed, reached, running, toSpawn }; }, place, setMode };
