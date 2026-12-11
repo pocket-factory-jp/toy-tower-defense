@@ -2,11 +2,15 @@
 import * as THREE from '../vendor/three.min.js';
 
 // ---------- 盤面の決まりごと ----------
-const N = 8;            // 8×8マス
+// 盤面の広さ（マス数）。つまみで変えると保存して読み込み直す
+const SAVE_KEY = 'toy-td-sandbox-tune';
+let savedTune = {};
+try { savedTune = JSON.parse(localStorage.getItem(SAVE_KEY) || '{}') || {}; } catch (e) { /* 保存が使えない環境では初期値のまま */ }
+const N = savedTune._v >= 11 && savedTune.size >= 8 && savedTune.size <= 14 ? Math.round(savedTune.size) : 10;
 const RES = 4;          // 道探し用の細かい目（1マスを4分割）
-const Z0 = -1, Z1 = 9.5; // 上に湧く帯、下に枕の帯
+const Z0 = -1, Z1 = N + 1.5; // 上に湧く帯、下に枕の帯
 const GW = N * RES, GH = Math.round((Z1 - Z0) * RES);
-const PILLOW = { x: 4, z: 8.8, hw: 1.0 };
+const PILLOW = { x: N - 1.5, z: N + 0.8, hw: 1.0 }; // 湧き口は左上寄り、枕は右下寄り（道のりを長く）
 const ER = 0.13;        // 敵の半径
 const MAX_E = 400;
 const KINDS = [          // 敵の種類：明かりの嫌がり方が違う
@@ -36,11 +40,12 @@ const TOOLSETS = [
 const SLIDERS = [
   ['tilt', '視点の傾き(度)', 0, 70, 1, 52],
   ['spin', '視点の回転(度)', 0, 90, 5, 45],
+  ['size', '盤面の広さ(並べ直し)', 8, 14, 1, 10],
   ['slow', '置くときの時間の速さ', 0.1, 1, 0.1, 0.3],
   ['count', '敵の数', 10, 300, 10, 140],
-  ['rate', '湧く勢い(匹/秒)', 2, 40, 1, 10],
-  ['spawnW', '湧き口の広さ', 1, 8, 0.5, 6],
-  ['speed', '敵の速さ', 0.4, 2.5, 0.1, 1.0],
+  ['rate', '湧く勢い(匹/秒)', 1, 40, 1, 5],
+  ['spawnW', '湧き口の広さ', 1, 8, 0.5, 4],
+  ['speed', '敵の速さ', 0.2, 2.5, 0.05, 0.6],
   ['hp', '敵の体力', 1, 10, 1, 2],
   ['range', '弓の届く範囲', 1, 4, 0.1, 2.2],
   ['fire', '弓の連射(発/秒)', 0.5, 5, 0.5, 2],
@@ -60,13 +65,14 @@ const SLIDERS = [
 const P = {};
 for (const s of SLIDERS) P[s[0]] = s[5];
 // つまみの値は端末に保存する（再読み込みしても残る）
-const SAVE_KEY = 'toy-td-sandbox-tune';
-try {
-  const saved = JSON.parse(localStorage.getItem(SAVE_KEY) || '{}');
-  if (saved._v !== 9) delete saved.tilt; // v9で傾きの初期値を変えたので、古い保存値は使わない
+{
+  const saved = savedTune, v = saved._v || 0;
+  if (v < 9) delete saved.tilt;                                 // v9で傾きの初期値を変えた
+  if (v < 11) { delete saved.speed; delete saved.spawnW; delete saved.rate; }      // v11で速さと湧き口の初期値を変えた
   for (const [key, , min, max] of SLIDERS) if (typeof saved[key] === 'number' && saved[key] >= min && saved[key] <= max) P[key] = saved[key];
-} catch (e) { /* 保存が使えない環境では初期値のまま */ }
-const saveTune = () => { try { localStorage.setItem(SAVE_KEY, JSON.stringify({ ...P, _v: 9 })); } catch (e) { /* 無視 */ } };
+  P.size = N;
+}
+const saveTune = () => { try { localStorage.setItem(SAVE_KEY, JSON.stringify({ ...P, _v: 11 })); } catch (e) { /* 無視 */ } };
 
 // ---------- 状態 ----------
 let mode = 0, tool = 'tower', rot = 0, timeScale = 1;
@@ -76,7 +82,7 @@ let arrows = [];
 let fields = [];
 let solid = new Uint8Array(N * N);
 let running = false, toSpawn = 0, spawnAcc = 0, waveTotal = 0;
-let killed = 0, reached = 0, clock = 0;
+let killed = 0, reached = 0, clock = 0, litCount = 0, paused = false;
 let nextColor = 0;
 
 // ---------- three.js の準備 ----------
@@ -110,7 +116,7 @@ const rim = new THREE.Group(); scene.add(rim);
 const rimMat = lam(0x8a5f3c);
 function buildRim() {
   rim.clear();
-  const [o0, o1] = [N / 2 - P.spawnW / 2, N / 2 + P.spawnW / 2];
+  const [o0, o1] = gate();
   const bar = (x0, x1, z0, z1) => { if (x1 - x0 < 0.01) return; const m = new THREE.Mesh(new THREE.BoxGeometry(x1 - x0, 0.1, z1 - z0), rimMat); m.position.set((x0 + x1) / 2, 0.05, (z0 + z1) / 2); rim.add(m); };
   bar(-0.15, 0, -0.15, N + 0.15); bar(N, N + 0.15, -0.15, N + 0.15);
   bar(0, o0, -0.15, 0); bar(o1, N, -0.15, 0);
@@ -152,7 +158,9 @@ const bodyMesh = new THREE.InstancedMesh(new THREE.SphereGeometry(ER * 1.15, 10,
 const KIND_COLORS = KINDS.map((k) => new THREE.Color(k.color));
 const eyeMesh = new THREE.InstancedMesh(new THREE.SphereGeometry(0.035, 6, 5), new THREE.MeshBasicMaterial({ color: 0xffffff }), MAX_E * 2);
 const arrowMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(0.04, 0.04, 0.3), new THREE.MeshBasicMaterial({ color: 0xfff2b0 }), 300);
-for (const m of [bodyMesh, eyeMesh, arrowMesh]) { m.count = 0; m.frustumCulled = false; scene.add(m); }
+const markMesh = new THREE.InstancedMesh(new THREE.SphereGeometry(0.045, 8, 6), new THREE.MeshBasicMaterial({ color: 0xffffff }), MAX_E);
+const MARK_Y = new THREE.Color(0xffd23a), MARK_B = new THREE.Color(0x8fd8ff), LIT_COLOR = new THREE.Color(0xfff2b0), tmpColor = new THREE.Color();
+for (const m of [bodyMesh, eyeMesh, arrowMesh, markMesh]) { m.count = 0; m.frustumCulled = false; scene.add(m); }
 
 // 仮の形（箱など）
 const G = {
@@ -226,7 +234,7 @@ const cx0 = (it) => it.cells[0][0] + 0.5, cz0 = (it) => it.cells[0][1] + 0.5;
 
 // ---------- 道探し（細かい目の上で、枕までの遠さを全部の点に書いておく） ----------
 const nodeX = (i) => (i + 0.5) / RES, nodeZ = (j) => Z0 + (j + 0.5) / RES;
-const gate = () => [N / 2 - P.spawnW / 2, N / 2 + P.spawnW / 2];
+function gate() { const w = Math.min(P.spawnW, N - 1); return [0.5, 0.5 + w]; } // 湧き口は左寄り
 function blockedNodes(extraCells) {
   const b = new Uint8Array(GW * GH);
   const mark = (cx, cz) => {
@@ -242,7 +250,7 @@ function blockedNodes(extraCells) {
   if (extraCells) for (const [x, z] of extraCells) mark(x, z);
   return b;
 }
-function isGoal(i, j) { return nodeZ(j) > 8.25 && Math.abs(nodeX(i) - PILLOW.x) < PILLOW.hw; }
+function isGoal(i, j) { return nodeZ(j) > N + 0.25 && Math.abs(nodeX(i) - PILLOW.x) < PILLOW.hw; }
 const NB = [[1, 0, 1], [-1, 0, 1], [0, 1, 1], [0, -1, 1], [1, 1, 1.4142], [1, -1, 1.4142], [-1, 1, 1.4142], [-1, -1, 1.4142]];
 function canStep(b, i, j, di, dj) {
   const ni = i + di, nj = j + dj;
@@ -373,8 +381,8 @@ function spawnEnemy() {
   const r = Math.random() * 100, kind = r < P.timid ? 0 : r < P.timid + P.brave ? 2 : 1;
   enemies.push({
     kind,
-    x: N / 2 + (Math.random() - 0.5) * (P.spawnW - 0.4), z: Z0 + 0.2 + Math.random() * 0.5, vx: 0, vz: 0.5,
-    hp: P.hp, incoming: 0, f: kind * VAR + ((Math.random() * VAR) | 0), ph: a, sp: 0.8 + Math.random() * 0.4, dying: 0, eat: null,
+    x: gate()[0] + 0.2 + Math.random() * (gate()[1] - gate()[0] - 0.4), z: Z0 + 0.2 + Math.random() * 0.5, vx: 0, vz: 0.5,
+    hp: P.hp, incoming: 0, f: kind * VAR + ((Math.random() * VAR) | 0), ph: a, sp: 0.8 + Math.random() * 0.4, dying: 0, eat: null, lit: 0, dark: 9, startle: 0, everLit: false,
   });
 }
 function fieldDir(e) {
@@ -415,6 +423,13 @@ function stepEnemies(dt) {
     let cand = null, cd = Infinity;
     for (const c of candies) { const dd = Math.hypot(c.cells[0][0] + 0.5 - e.x, c.cells[0][1] + 0.5 - e.z); if (dd < P.candyR && dd < cd) { cd = dd; cand = c; } }
     let dx, dz, sp = P.speed * e.sp;
+    // 明かりに入ったときの反応：びくっと止まり、中では汗をかいて急ぐ
+    const lit = mode === 1 && lightAmt ? lightAmt[Math.min(GH - 1, Math.max(0, Math.floor((e.z - Z0) * RES))) * GW + Math.min(GW - 1, Math.max(0, Math.floor(e.x * RES)))] : 0;
+    if (lit > 0.05) {
+      if (!e.lit && e.dark > 1.2) { e.startle = 0.5; if (!e.everLit) { e.everLit = true; litCount++; } }
+      e.lit = lit; e.dark = 0;
+    } else { e.lit = 0; e.dark += dt; }
+    if (e.startle > 0) { e.startle -= dt; sp *= 0.05; } else if (e.lit) sp *= 1.2;
     e.eat = null;
     if (cand) {
       dx = (cx0(cand) - e.x) / (cd || 1); dz = (cz0(cand) - e.z) / (cd || 1);
@@ -518,18 +533,27 @@ function step(dt) {
   }
 }
 function draw() {
-  let n = 0, m = 0;
+  let n = 0, m = 0, mk = 0;
   for (const e of enemies) {
     const s = (e.dying ? Math.max(0, 1 - e.dying / 0.25) : 1) * KINDS[e.kind].size;
-    const hop = Math.abs(Math.sin(clock * 9 * e.sp + e.ph)) * 0.05;
-    dummy.position.set(e.x, ER * 0.9 + hop, e.z); dummy.scale.set(s, s * 0.85, s); dummy.rotation.set(0, 0, 0); dummy.updateMatrix();
-    bodyMesh.setColorAt(n, KIND_COLORS[e.kind]); bodyMesh.setMatrixAt(n++, dummy.matrix);
+    const jump = e.startle > 0 ? Math.sin(Math.PI * Math.min(1, (0.5 - e.startle) / 0.3)) * 0.16 : 0;
+    const hop = Math.abs(Math.sin(clock * 9 * e.sp + e.ph)) * 0.05 + Math.max(0, jump);
+    const shake = e.lit && !e.dying ? Math.sin(clock * 45 + e.ph) * 0.012 : 0;
+    if (!e.dying && (e.startle > 0 || e.lit)) { // びっくりマーク（黄）か、汗（水色）
+      const big = e.startle > 0;
+      dummy.position.set(e.x + (big ? 0 : 0.11 * s), ER * 2.1 * s + hop + (big ? 0.12 : Math.abs(Math.sin(clock * 6 + e.ph)) * 0.04), e.z);
+      dummy.scale.set(big ? 1.1 : 0.7, big ? 2.6 : 1, big ? 1.1 : 0.7); dummy.rotation.set(0, 0, 0); dummy.updateMatrix();
+      markMesh.setColorAt(mk, big ? MARK_Y : MARK_B); markMesh.setMatrixAt(mk++, dummy.matrix);
+    }
+    dummy.position.set(e.x + shake, ER * 0.9 + hop, e.z); dummy.scale.set(s, s * 0.85, s); dummy.rotation.set(0, 0, 0); dummy.updateMatrix();
+    bodyMesh.setColorAt(n, e.lit ? tmpColor.copy(KIND_COLORS[e.kind]).lerp(LIT_COLOR, 0.25 + 0.4 * Math.min(1, e.lit * 1.5)) : KIND_COLORS[e.kind]); bodyMesh.setMatrixAt(n++, dummy.matrix);
     const l = Math.hypot(e.vx, e.vz) || 1, fx = e.vx / l * s, fz = e.vz / l * s;
     for (const side of [-1, 1]) {
       dummy.position.set(e.x + fx * ER * 0.85 - fz * side * 0.06, ER * (0.9 + 0.35 * KINDS[e.kind].size) + hop, e.z + fz * ER * 0.85 + fx * side * 0.06);
       dummy.scale.setScalar(s); dummy.updateMatrix(); eyeMesh.setMatrixAt(m++, dummy.matrix);
     }
   }
+  markMesh.count = mk; markMesh.instanceMatrix.needsUpdate = true; if (markMesh.instanceColor) markMesh.instanceColor.needsUpdate = true;
   bodyMesh.count = n; eyeMesh.count = m; bodyMesh.instanceMatrix.needsUpdate = true; if (bodyMesh.instanceColor) bodyMesh.instanceColor.needsUpdate = true; eyeMesh.instanceMatrix.needsUpdate = true;
   let k = 0;
   for (const a of arrows) {
@@ -538,7 +562,7 @@ function draw() {
     arrowMesh.setMatrixAt(k++, dummy.matrix);
   }
   arrowMesh.count = k; arrowMesh.instanceMatrix.needsUpdate = true;
-  statsEl.textContent = `たおした ${killed}　枕に届いた ${reached}\nのこり ${enemies.filter((e) => !e.dying).length + toSpawn}`;
+  statsEl.textContent = `たおした ${killed}　枕に届いた ${reached}\nのこり ${enemies.filter((e) => !e.dying).length + toSpawn}` + (mode === 1 ? `　明かりでびっくり ${litCount}` : '') + (paused ? '\n⏸ 一時停止中（置くことはできます）' : '');
   renderer.render(scene, camera);
 }
 let last = performance.now();
@@ -547,8 +571,8 @@ function frame(now) {
   // 置き場所を選んでいる間は時間をゆっくりにする
   const aiming = !!pending || (!!tool && pointerDown) || (!!tool && !!hoverCell && inBoard(hoverCell) && now - lastAim < 1500);
   const slow = aiming && (enemies.length || toSpawn) && P.slow < 1;
-  slowEl.hidden = !slow;
-  let dt = real * timeScale * (slow ? P.slow : 1); last = now;
+  slowEl.hidden = !slow || paused;
+  let dt = paused ? 0 : real * timeScale * (slow ? P.slow : 1); last = now;
   while (dt > 1e-5) { const h = Math.min(dt, 1 / 40); step(h); dt -= h; }
   draw(); requestAnimationFrame(frame);
 }
@@ -574,7 +598,7 @@ function fitCamera() {
   }
   view.zoom = Math.max(1, Math.min(4, view.zoom));
   const lim = view.zoom > 1.01 ? 1 : 0; // 全体表示のときは真ん中に固定
-  view.panX = Math.max(-N / 2, Math.min(N / 2, view.panX)) * lim; view.panZ = Math.max(-5, Math.min(5, view.panZ)) * lim;
+  view.panX = Math.max(-N / 2, Math.min(N / 2, view.panX)) * lim; view.panZ = Math.max(-N / 2 - 1, Math.min(N / 2 + 1, view.panZ)) * lim;
   const target = camCenter.clone(); target.x += view.panX; target.z += view.panZ;
   camera.position.copy(target).addScaledVector(dir, d / view.zoom); camera.lookAt(target);
   camera.updateProjectionMatrix(); camera.updateMatrixWorld();
@@ -691,6 +715,7 @@ window.addEventListener('keydown', (ev) => {
   else if (k === 'q') view.yawTo -= Math.PI / 2;
   else if (k === 'e') view.yawTo += Math.PI / 2;
   else if (k === 'r') { rot = (rot + 1) % 4; if (pending) setPending(pending.cell); else showGhost(hoverCell); }
+  else if (k === ' ') { ev.preventDefault(); document.getElementById('pause').click(); }
   else if (k === 'enter' && pending) document.getElementById('cOk').click();
 });
 function groundAt(cx, cy) {
@@ -762,14 +787,16 @@ document.getElementById('viewReset').onclick = resetView;
 const slowEl = document.getElementById('slow');
 const statsEl = document.getElementById('stats'), toastEl = document.getElementById('toast');
 let toastTimer = 0;
-function toast(msg, ms = 1800) { toastEl.textContent = msg; toastEl.classList.add('show'); clearTimeout(toastTimer); toastTimer = setTimeout(() => toastEl.classList.remove('show'), ms); }
+let toast = function (msg, ms = 1800) { toastEl.textContent = msg; toastEl.classList.add('show'); clearTimeout(toastTimer); toastTimer = setTimeout(() => toastEl.classList.remove('show'), ms); }
 const toolsEl = document.getElementById('tools'), hintEl = document.getElementById('hint');
 function updateButtons() {
   document.querySelectorAll('#modes button').forEach((b) => b.classList.toggle('on', +b.dataset.mode === mode));
   toolsEl.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b.dataset.tool === tool));
-  document.getElementById('start').textContent = running ? '■ とめる' : '▶ スタート';
+  document.getElementById('start').textContent = running ? '■ やめる' : '▶ スタート';
+  document.getElementById('pause').textContent = paused ? '▶ 再開' : '⏸ 一時停止';
+  document.getElementById('pause').classList.toggle('on', paused);
   document.getElementById('speed').textContent = `速さ ×${timeScale}`;
-  document.getElementById('props').textContent = propsOn ? '障害物 あり' : '障害物 なし';
+  document.getElementById('props').textContent = propsOn ? '障害物あり' : '障害物なし';
   document.getElementById('props').classList.toggle('on', propsOn);
 }
 function setMode(m) {
@@ -787,9 +814,10 @@ function setMode(m) {
 }
 document.querySelectorAll('#modes button').forEach((b) => (b.onclick = () => setMode(+b.dataset.mode)));
 document.getElementById('start').onclick = () => {
+  paused = false;
   if (running) { running = false; toSpawn = 0; enemies = []; arrows = []; }
   else {
-    running = true; killed = 0; reached = 0; toSpawn = waveTotal = P.count; spawnAcc = 0; enemies = []; arrows = [];
+    running = true; killed = 0; reached = 0; litCount = 0; toSpawn = waveTotal = P.count; spawnAcc = 0; enemies = []; arrows = [];
     for (const it of items) if (it.type === 'candy') { it.hp = P.candyHp; refreshItemLook(it); }
   }
   updateButtons();
@@ -811,6 +839,7 @@ document.getElementById('props').onclick = () => {
   for (const it of items) refreshItemLook(it);
   rebuildFields(); updateButtons();
 };
+document.getElementById('pause').onclick = () => { paused = !paused; updateButtons(); };
 document.getElementById('speed').onclick = () => { timeScale = timeScale % 3 + 1; updateButtons(); };
 document.getElementById('clear').onclick = () => {
   const mine = items.filter((it) => it.mode === mode && it.type !== 'prop');
@@ -842,29 +871,36 @@ function buildSliders() {
     const out = document.createElement('output'); out.textContent = P[key];
     inp.oninput = () => {
       P[key] = +inp.value; out.textContent = P[key]; saveTune();
+      if (key === 'size') return; // 離したときに読み込み直す
       if (key === 'candyHp') for (const it of items) if (it.type === 'candy' && !running) it.hp = P.candyHp;
       for (const it of items) refreshItemLook(it);
       if (key === 'tilt' || key === 'spin') fitCamera();
       if (key === 'spawnW') { fixGate(); buildRim(); }
       if (['lightR', 'lightHate', 'spread', 'crowd', 'spawnW', 'highLightR', 'highHate'].includes(key)) rebuildFields();
     };
+    if (key === 'size') inp.onchange = () => { if (P.size !== N) location.reload(); };
     row.append(name, inp, out); slidersEl.appendChild(row);
   }
 }
-document.getElementById('reset').onclick = () => { for (const s of SLIDERS) P[s[0]] = s[5]; saveTune(); buildSliders(); fixGate(); buildRim(); fitCamera(); for (const it of items) refreshItemLook(it); rebuildFields(); };
+document.getElementById('reset').onclick = () => { for (const s of SLIDERS) P[s[0]] = s[5]; saveTune(); if (P.size !== N) { location.reload(); return; } buildSliders(); fixGate(); buildRim(); fitCamera(); for (const it of items) refreshItemLook(it); rebuildFields(); };
 
 // ---------- はじめの並び（すぐ見比べられるように少し置いておく） ----------
 function preset() {
   const put = (t, x, z, r = 0, m = 0) => { const pm = mode, pr = rot; mode = m; rot = r; place(t, x, z); mode = pm; rot = pr; };
   const box = (x0, z0, w, d) => { const c = []; for (let z = z0; z < z0 + d; z++) for (let x = x0; x < x0 + w; x++) c.push([x, z]); return c; };
-  for (const [kind, cells] of [['book', box(1, 1, 2, 2)], ['mug', box(6, 1, 1, 1)], ['case', box(4, 3, 3, 1)], ['eraser', box(1, 5, 1, 1)], ['note', box(5, 5, 2, 2)]]) {
+  const g = (v) => Math.round(v * (N - 1) / 7); // 8マスのときの配置を、広さに合わせて引きのばす
+  const props = [['book', box(g(1), g(1), 2, 2)], ['mug', box(g(6), g(1), 1, 1)], ['case', box(g(4), g(3), 3, 1)], ['eraser', box(g(1), g(5), 1, 1)], ['note', box(g(5) - 1, g(5), 2, 2)]];
+  if (N >= 10) props.push(['eraser', box(N - 2, N - 5, 1, 1)], ['case', box(1, N - 2, 3, 1)], ['mug', box(g(2), g(4), 1, 1)]);
+  for (const [kind, cells] of props) {
     const it = { type: 'prop', kind, mode: null, cells }; items.push(it); buildMesh(it);
   }
   rebuildFields();
-  put('tower', 3, 3); put('tower', 7, 2); put('tower', 2, 2); put('tower', 3, 6); put('tower', 4, 6);
-  put('b2', 3, 1, 0, 0); put('bL', 3, 4, 0, 0); put('b2', 0, 3, 0, 0);
-  put('light', 4, 1, 0, 1); put('light', 0, 3, 0, 1); put('light', 3, 4, 0, 1); put('light', 5, 6, 0, 1);
-  put('candy', 4, 5, 0, 2); put('candy', 0, 4, 0, 2);
+  const quiet = toast; toast = () => {}; // はじめの並びでは「置けません」を出さない
+  put('tower', g(3), g(3)); put('tower', g(1) + 1, g(1) + 1); put('tower', g(5), g(5)); put('tower', N - 3, N - 2);
+  put('b2', g(3), g(1), 0, 0); put('bL', g(3), g(4), 0, 0); put('b3', N - 3, N - 3, 0, 0);
+  put('light', g(3) - 1, g(2), 0, 1); put('light', g(5) + 1, g(4), 0, 1); put('light', N - 2, N - 2, 0, 1);
+  put('candy', g(4), g(5), 0, 2); put('candy', 0, g(4), 0, 2);
+  toast = quiet;
 }
 buildSliders(); buildRim(); preset(); setMode(0); fitCamera(); requestAnimationFrame(frame);
 window.__tb = { P, dots: () => pathDots.count, tool: () => tool, pending: () => pending && pending.cell, get items() { return items; }, get enemies() { return enemies; }, view, screenOf(x, z) { const q = new THREE.Vector3(x, 0, z).project(camera), r = canvas.getBoundingClientRect(); return { x: r.left + (q.x + 1) / 2 * r.width, y: r.top + (1 - q.y) / 2 * r.height }; }, get stats() { return { killed, reached, running, toSpawn }; }, place, setMode };

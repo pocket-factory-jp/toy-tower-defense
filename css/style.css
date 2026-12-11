@@ -41,3 +41,4 @@ details summary { padding: 6px 2px; font-size: 14px; }
 #confirm #cOk { order: 9; background: #5fb878; color: #10210f; font-weight: 700; min-width: 64px; }
 #confirm #cOk:disabled { background: #6b6f80; color: #c9c9c9; }
 #slow { position: absolute; left: 8px; top: 62px; font-size: 12px; background: rgba(244,185,66,.9); color: #2a2210; padding: 2px 8px; border-radius: 999px; pointer-events: none; }
+#start, #pause, #speed, #props, #clear { font-size: 13px; padding: 9px 1px; }
