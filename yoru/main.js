@@ -974,6 +974,7 @@ function groundAt(cx, cy) {
 const cellAt = (x, y) => { const g = groundAt(x, y); return g ? [Math.floor(g.x), Math.floor(g.z)] : null; };
 let pointerDown = false, hoverCell = null, pending = null, lastAim = 0, previewKey = '', lastMouse = true;
 try { if (matchMedia('(pointer: coarse)').matches) document.body.classList.add('touch'); } catch (e) { /* 無視 */ }
+const LONG_PRESS = 280;   // これより長く押してから離すと仮置きになる(ミリ秒)
 const held = new Set(), MOVE_KEYS = ['w', 'a', 's', 'd', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright'];
 function previewPath(extraCells, extraLight) {
   const key = JSON.stringify([items.length, extraCells, extraLight, B, gateEdge, night]);
@@ -1069,7 +1070,7 @@ window.addEventListener('keydown', (ev) => {
   const k = ev.key.toLowerCase();
   if (ev.target && ev.target.tagName === 'INPUT') return;
   if (MOVE_KEYS.includes(k)) { held.add(k); ev.preventDefault(); return; }
-  if (k === 'escape') cancelPlacing(true);
+  if (k === 'escape') cancelPlacing(!pending);   // 仮置き中は仮置きだけやめる。もう一度で道具もしまう
   else if (k === 'q') view.yawTo -= Math.PI / 2;
   else if (k === 'e') view.yawTo += Math.PI / 2;
   else if (k === 'r') { rot = (rot + 1) % 4; if (pending) setPending(pending.cell); else showGhost(hoverCell); }
@@ -1092,8 +1093,8 @@ canvas.addEventListener('pointerdown', (ev) => {
     pointerDown = false; press = null; const m = mid(); camDrag = { g: groundAt(m.x, m.y), d: m.d, ang: m.ang, two: true }; return;
   }
   if (camDrag) return;
-  pointerDown = true; press = { x: ev.clientX, y: ev.clientY, drag: false, g: groundAt(ev.clientX, ev.clientY), grab: null };
-  if (mouse) { showGhost(cellAt(ev.clientX, ev.clientY)); return; }
+  pointerDown = true; press = { x: ev.clientX, y: ev.clientY, drag: false, g: groundAt(ev.clientX, ev.clientY), grab: null, t: performance.now(), confirm: mouse && !!pending };
+  if (mouse) { if (!pending) showGhost(cellAt(ev.clientX, ev.clientY)); return; }
   if (pending && press.g) { // 仮置きの半透明のおもちゃをつかんだら、指で動かせる
     const o = screenOf(pending.cell[0] + 0.5, pending.cell[1] + 0.5);
     if (Math.hypot(ev.clientX - o.x, ev.clientY - o.y) < 48) press.grab = { dx: pending.cell[0] + 0.5 - press.g.x, dz: pending.cell[1] + 0.5 - press.g.z };
@@ -1109,7 +1110,7 @@ canvas.addEventListener('pointermove', (ev) => {
     } else if (touches.size === 1 && ev.pointerType === 'mouse') { if (Math.hypot(ev.clientX - camDrag.x, ev.clientY - camDrag.y) > 5) camDrag.moved = true; if (camDrag.moved) panSoThat(camDrag.g, ev.clientX, ev.clientY); }
     return;
   }
-  if (ev.pointerType === 'mouse') { showGhost(cellAt(ev.clientX, ev.clientY)); return; }
+  if (ev.pointerType === 'mouse') { if (!pending) showGhost(cellAt(ev.clientX, ev.clientY)); return; }   // 仮置き中は半透明をその場に残す
   if (!pointerDown || !press) return;
   if (Math.hypot(ev.clientX - press.x, ev.clientY - press.y) > 10) press.drag = true;
   if (!press.drag) return;
@@ -1121,12 +1122,16 @@ canvas.addEventListener('pointerup', (ev) => {
   if (expanding) { if (pointerDown) { pointerDown = false; const i = candAt(ev.clientX, ev.clientY); if (i >= 0) pickCand(i); } return; }
   if (camDrag) {
     if (camDrag.two && !camDrag.snapped) { camDrag.snapped = true; view.yawTo = Math.round(view.yaw / (Math.PI / 2)) * (Math.PI / 2); }   // 指を離したら90度きざみに落ち着く
-    if (touches.size === 0) { if (!camDrag.two && !camDrag.moved) { if (camDrag.right) cancelPlacing(true); else showGhost(cellAt(ev.clientX, ev.clientY)); } camDrag = null; }
+    if (touches.size === 0) { if (!camDrag.two && !camDrag.moved) { if (camDrag.right) cancelPlacing(!pending); else showGhost(cellAt(ev.clientX, ev.clientY)); } camDrag = null; }
     return;
   }
   if (!pointerDown) return; pointerDown = false;
   const cell = cellAt(ev.clientX, ev.clientY);
-  if (ev.pointerType === 'mouse') { commit(cell); previewKey = ''; showGhost(cell); }
+  if (ev.pointerType === 'mouse') {
+    if (press && press.confirm) { if (pending && commit(pending.cell)) { setPending(null); previewKey = ''; showGhost(cell); } else if (pending) setPending(pending.cell); }   // 仮置き中のクリック＝確定
+    else if (press && performance.now() - press.t > LONG_PRESS && tool && cell && inBoardCell(cell[0], cell[1])) setPending(cell);   // 長押しして離す＝そのマスに仮置き（まだ置かない）
+    else { commit(cell); previewKey = ''; showGhost(cell); }   // 素早いクリック＝すぐ置く
+  }
   else if (press && !press.drag) { if (tool && cell && inBoardCell(cell[0], cell[1])) setPending(cell); else showGhost(cell); }   // 指1本を離したときに、はじめて仮置き
   press = null;
 });
