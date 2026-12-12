@@ -354,7 +354,7 @@ const mods = { range: 0, fire: 1, lightR: 1, blockCost: 2, lightCost: 8, highDmg
 const LMODE_KEY = 'toy-td-yoru-light';
 let lightMode = 'weak'; try { const m = localStorage.getItem(LMODE_KEY); if (LIGHT_MODES.some((x) => x[0] === m)) lightMode = m; } catch (e) { /* 初期値のまま */ }
 const hateOn = () => (lightMode === 'avoid' ? 1 : 0);
-let tool = 'tower', rot = 0, timeScale = 1, paused = false;
+let tool = null, rot = 0, timeScale = 1, paused = false;
 let items = [], foes = [], arrows = [], fields = [];
 let toSpawn = 0, spawnAcc = 0, killed = 0, litCount = 0, clock = 0, nextColor = 0, frontGrows = 0;
 const solid = new Uint8Array(CW * CH);
@@ -1045,7 +1045,7 @@ function commit(cell) {
 }
 function cancelPlacing(dropTool) { setPending(null); if (dropTool) { tool = null; updateButtons(); } showGhost(null); }
 confirmEl.querySelectorAll('[data-n]').forEach((b) => { b.onclick = () => { if (!pending) return; const [dx, dz] = NUDGE[+b.dataset.n]; setPending(clampCell([pending.cell[0] + dx, pending.cell[1] + dz])); }; });
-document.getElementById('cOk').onclick = () => { if (pending && commit(pending.cell)) setPending(null); else if (pending) setPending(pending.cell); };
+document.getElementById('cOk').onclick = () => { if (pending && commit(pending.cell)) { tool = null; setPending(null); updateButtons(); } else if (pending) setPending(pending.cell); };   // 置いたら手ぶらに戻る
 document.getElementById('cNo').onclick = () => cancelPlacing(false);
 document.getElementById('cRot').onclick = () => { rot = (rot + 1) % 4; if (pending) setPending(pending.cell); };
 window.addEventListener('keyup', (ev) => held.delete(ev.key.toLowerCase()));
@@ -1054,6 +1054,7 @@ window.addEventListener('keydown', (ev) => {
   const k = ev.key.toLowerCase();
   if (ev.target && ev.target.tagName === 'INPUT') return;
   if (MOVE_KEYS.includes(k)) { held.add(k); ev.preventDefault(); return; }
+  if (k >= '1' && k <= '9') { const bs = [...toolsEl.querySelectorAll('button')].filter((b) => !b.hidden); if (bs[+k - 1]) bs[+k - 1].click(); return; }   // 数字キーで道具を持つ
   if (k === 'escape') cancelPlacing(true);
   else if (k === 'q') view.yawTo -= Math.PI / 2;
   else if (k === 'e') view.yawTo += Math.PI / 2;
@@ -1111,7 +1112,7 @@ canvas.addEventListener('pointerup', (ev) => {
   }
   if (!pointerDown) return; pointerDown = false;
   const cell = cellAt(ev.clientX, ev.clientY);
-  if (ev.pointerType === 'mouse') { commit(cell); previewKey = ''; showGhost(cell); }
+  if (ev.pointerType === 'mouse') { if (commit(cell) && !ev.shiftKey) { tool = null; updateButtons(); } previewKey = ''; showGhost(cell); }   // 置いたら手ぶらに戻る（Shiftを押しながらなら持ち続ける）
   else if (press && !press.drag) { if (tool && cell && inBoardCell(cell[0], cell[1])) setPending(cell); else showGhost(cell); }   // 指1本を離したときに、はじめて仮置き
   press = null;
 });
