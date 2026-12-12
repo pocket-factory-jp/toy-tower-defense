@@ -354,7 +354,7 @@ const mods = { range: 0, fire: 1, lightR: 1, blockCost: 2, lightCost: 8, highDmg
 const LMODE_KEY = 'toy-td-yoru-light';
 let lightMode = 'weak'; try { const m = localStorage.getItem(LMODE_KEY); if (LIGHT_MODES.some((x) => x[0] === m)) lightMode = m; } catch (e) { /* 初期値のまま */ }
 const hateOn = () => (lightMode === 'avoid' ? 1 : 0);
-let tool = null, rot = 0, timeScale = 1, paused = false;
+let tool = 'tower', rot = 0, timeScale = 1, paused = false;
 let items = [], foes = [], arrows = [], fields = [];
 let toSpawn = 0, spawnAcc = 0, killed = 0, litCount = 0, clock = 0, nextColor = 0, frontGrows = 0;
 const solid = new Uint8Array(CW * CH);
@@ -957,7 +957,7 @@ function frame(now) {
   }
   if (moved) fitCamera();
   plus.forEach((p, i) => { const c = cands[i]; p.visible = expanding && !!c; if (c) { p.position.set((c.r[0] + c.r[2]) / 2, 0.6, (c.r[1] + c.r[3]) / 2); p.scale.setScalar((U.uHover.value === i ? 3.2 : 2.6) + Math.sin(U.uTime.value * 3) * 0.12); } });
-  const aiming = phase === 'wave' && (!!pending || (lastMouse && !!tool && (pointerDown || (!!hoverCell && inBoardCell(hoverCell[0], hoverCell[1]) && now - lastAim < 1500))));
+  const aiming = phase === 'wave' && (!!pending || (lastMouse && !!tool && pointerDown));   // PCはカーソルを盤に乗せただけではスローにしない（ボタンを押している間だけ）
   const slow = aiming && P.slow < 1; slowEl.hidden = !slow || paused;
   let dt = paused ? 0 : real * timeScale * (slow ? P.slow : 1);
   while (dt > 1e-5) { const h = Math.min(dt, 1 / 40); step(h); dt -= h; }
@@ -1045,7 +1045,7 @@ function commit(cell) {
 }
 function cancelPlacing(dropTool) { setPending(null); if (dropTool) { tool = null; updateButtons(); } showGhost(null); }
 confirmEl.querySelectorAll('[data-n]').forEach((b) => { b.onclick = () => { if (!pending) return; const [dx, dz] = NUDGE[+b.dataset.n]; setPending(clampCell([pending.cell[0] + dx, pending.cell[1] + dz])); }; });
-document.getElementById('cOk').onclick = () => { if (pending && commit(pending.cell)) { tool = null; setPending(null); updateButtons(); } else if (pending) setPending(pending.cell); };   // 置いたら手ぶらに戻る
+document.getElementById('cOk').onclick = () => { if (pending && commit(pending.cell)) setPending(null); else if (pending) setPending(pending.cell); };
 document.getElementById('cNo').onclick = () => cancelPlacing(false);
 document.getElementById('cRot').onclick = () => { rot = (rot + 1) % 4; if (pending) setPending(pending.cell); };
 window.addEventListener('keyup', (ev) => held.delete(ev.key.toLowerCase()));
@@ -1054,7 +1054,6 @@ window.addEventListener('keydown', (ev) => {
   const k = ev.key.toLowerCase();
   if (ev.target && ev.target.tagName === 'INPUT') return;
   if (MOVE_KEYS.includes(k)) { held.add(k); ev.preventDefault(); return; }
-  if (k >= '1' && k <= '9') { const bs = [...toolsEl.querySelectorAll('button')].filter((b) => !b.hidden); if (bs[+k - 1]) bs[+k - 1].click(); return; }   // 数字キーで道具を持つ
   if (k === 'escape') cancelPlacing(true);
   else if (k === 'q') view.yawTo -= Math.PI / 2;
   else if (k === 'e') view.yawTo += Math.PI / 2;
@@ -1112,7 +1111,7 @@ canvas.addEventListener('pointerup', (ev) => {
   }
   if (!pointerDown) return; pointerDown = false;
   const cell = cellAt(ev.clientX, ev.clientY);
-  if (ev.pointerType === 'mouse') { if (commit(cell) && !ev.shiftKey) { tool = null; updateButtons(); } previewKey = ''; showGhost(cell); }   // 置いたら手ぶらに戻る（Shiftを押しながらなら持ち続ける）
+  if (ev.pointerType === 'mouse') { commit(cell); previewKey = ''; showGhost(cell); }
   else if (press && !press.drag) { if (tool && cell && inBoardCell(cell[0], cell[1])) setPending(cell); else showGhost(cell); }   // 指1本を離したときに、はじめて仮置き
   press = null;
 });
