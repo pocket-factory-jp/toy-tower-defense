@@ -2,7 +2,7 @@
 // 部屋の見た目は sekai/main.js と同じ作り方。遊びのルールは js/main.js（おためし箱 v11）と同じ。
 import * as THREE from '../sekai/vendor/three-gltf.min.js';
 import { GLTFLoader } from '../sekai/vendor/three-gltf.min.js';
-import * as snd from './audio.js?v=4';
+import * as snd from './audio.js?v=5';
 
 const q = new URLSearchParams(location.search);
 const W = 15;                         // 部屋の半分の広さ（マス）
@@ -744,7 +744,6 @@ function hurt(e, dmg) { // 矢や砲弾が当たったとき
   if (lightMode === 'weak' && e.lit) dmg *= P.weakDmg;
   e.hp -= dmg;
   if (e.hp <= 1e-6) { e.dying = 0.001; killed++; shards += e.boss ? 30 : 1; uiDirty = true; if (e.boss) snd.sfx('bossDown'); else { snd.sfx('pop'); snd.sfx('shard'); } }
-  else snd.sfx('hit');
 }
 
 // ---------- 夜の流れ ----------
