@@ -1,6 +1,6 @@
 """子ども部屋の小物・家具（ローポリのおもちゃ風）をまとめて作り、glb と見本画像を書き出す。
 
-使い方: python tools/make_room.py <出力フォルダ>
+使い方: python tools/make_room.py <出力フォルダ>   （--yoru で積み木と掃除機の見本だけ撮る）
 （bpy モジュール = 画面なしの Blender で動く。pip install bpy）
 
 ・長さの単位は「盤面の1マス = 1」。どの小物も足元（壁掛けは壁との接点の下端）が原点。
@@ -13,6 +13,7 @@ import sys
 from pathlib import Path
 
 import bpy
+import bmesh  # bpy の後でないと読めない
 from mathutils import Euler, Vector
 
 OUT = Path(sys.argv[1] if len(sys.argv) > 1 else "out")
@@ -739,6 +740,77 @@ box((4.2, 0.2, 1.9), (0, -2.55, 4.1), WOOD_L, bevel=0.04)
 ball(0.25, (0, -2.8, 4.1), YELLOW, sub=1)
 prop("nightstand")
 
+# ---------- 「5つの夜」用：積み木と掃除機 ----------
+# 積み木：1マスぶん（0.92×0.92、高さ0.6＝上におもちゃが乗る高さ）。色はブラウザ側で block_paint を差し替える。
+BLOCK_PAINT = mat("block_paint", "#e8615a", 0.55)
+BLOCK_WOOD = mat("block_wood", "#ecd3a4", 0.75)
+
+
+def toy_block(top):
+    box((0.92, 0.92, 0.6), (0, 0, 0.3), BLOCK_PAINT, bevel=0.06)
+    for i in range(4):  # 横の面は木の色の板をはめこんだ見た目
+        a = i * math.pi / 2
+        box((0.62, 0.02, 0.34), (0.455 * math.sin(a), -0.455 * math.cos(a), 0.3), BLOCK_WOOD, rot=(0, 0, a))
+    box((0.64, 0.64, 0.02), (0, 0, 0.6), BLOCK_WOOD)
+    if top == "star":
+        o = star_shape(0.25, 0.025, BLOCK_PAINT, (0, 0, 0.6175), rot=(math.pi / 2, 0, 0))
+        o.modifiers.clear()  # 薄いので角は丸めない
+        bm = bmesh.new()     # 面の表裏をそろえる（上から見える面なので）
+        bm.from_mesh(o.data)
+        bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+        bm.to_mesh(o.data)
+        bm.free()
+    elif top == "circle":
+        cyl(0.2, 0.2, 0.025, (0, 0, 0.605), BLOCK_PAINT, verts=20)
+    else:
+        cyl(0.25, 0.25, 0.025, (0, 0.02, 0.605), BLOCK_PAINT, verts=3, rot=(0, 0, math.pi / 6))
+
+
+for _n, _t in (("toy_block_a", "star"), ("toy_block_b", "circle"), ("toy_block_c", "tri")):
+    toy_block(_t)
+    prop(_n)
+
+# 夜中に動く掃除機（ボス）。-Y が正面。本体と、首（ホース＋吸い口）を別の小物にして首だけ振れるようにする
+VAC = mat("vac_body", "#cf463d", 0.4)
+VAC_D = mat("vac_dark", "#2a2d3a", 0.55)
+VAC_HOSE = mat("vac_hose", "#8d94a8", 0.5)
+VAC_EYE = mat("vac_eye", "#fff2a8", 1.0, glow=1.0)
+
+ball(0.5, (0, 0.1, 0.5), VAC, scale=(0.85, 1.15, 0.8), sub=3)
+cyl(0.36, 0.4, 0.16, (0, 0.1, 0.06), VAC_D, verts=16, bevel=0.03)          # 底のバンパー
+for sx in (-1, 1):
+    cyl(0.31, 0.31, 0.13, (sx * 0.37, 0.3, 0.31), VAC_D, verts=16, bevel=0.03, rot=(0, sx * math.pi / 2, 0))
+    cyl(0.13, 0.13, 0.03, (sx * 0.49, 0.3, 0.31), YELLOW, verts=12, rot=(0, sx * math.pi / 2, 0))
+    ball(0.105, (sx * 0.2, -0.365, 0.63), VAC_EYE, sub=2)                    # 光る目（ライト）
+    box((0.24, 0.1, 0.06), (sx * 0.2, -0.4, 0.745), VAC_D, rot=(0.25, -sx * 0.42, 0), bevel=0.02)  # つり上がった眉
+ball(0.09, (0, -0.3, 0.09), VAC_D, sub=1)                                    # 前の小さな車輪
+torus(0.2, 0.045, (0, 0.18, 0.86), VAC_D, rot=(0, math.pi / 2, 0))           # 取っ手
+cyl(0.09, 0.09, 0.05, (0, -0.16, 0.86), YELLOW, verts=12, bevel=0.015)       # スイッチ
+cyl(0.11, 0.11, 0.08, (0, -0.44, 0.36), VAC_D, verts=12, rot=(math.pi / 2, 0, 0))  # ホースの付け根
+# しっぽ＝電源コードとプラグ
+_cord = [(0.62, 0.34), (0.78, 0.26), (0.9, 0.34), (1.02, 0.46), (1.12, 0.4)]
+for (y0, z0), (y1, z1) in zip(_cord, _cord[1:]):
+    cyl(0.028, 0.028, math.hypot(y1 - y0, z1 - z0) + 0.02, (0, y0, z0), VAC_D, verts=6, rot=(math.atan2(-(y1 - y0), z1 - z0), 0, 0))
+box((0.14, 0.1, 0.12), (0, 1.16, 0.39), CREAM, bevel=0.03)
+for sx in (-1, 1):
+    box((0.02, 0.09, 0.04), (sx * 0.035, 1.25, 0.39), METAL)
+prop("vacuum_body")
+
+# 首：じゃばらのホースが持ち上がって、前の吸い口（口）につながる
+_hose = [(-0.5, 0.37), (-0.6, 0.5), (-0.7, 0.6), (-0.81, 0.63), (-0.91, 0.57), (-0.99, 0.45), (-1.04, 0.31), (-1.07, 0.17)]
+for i, ((y0, z0), (y1, z1)) in enumerate(zip(_hose, _hose[1:])):
+    r = 0.085 if i % 2 == 0 else 0.07
+    cyl(r, r, math.hypot(y1 - y0, z1 - z0) + 0.03, (0, y0, z0), VAC_HOSE, verts=10, rot=(math.atan2(-(y1 - y0), z1 - z0), 0, 0))
+for (y0, z0) in _hose[1:-1]:
+    ball(0.088, (0, y0, z0), VAC_HOSE, sub=1)
+box((1.0, 0.34, 0.17), (0, -1.12, 0.095), VAC_D, bevel=0.05)                # 吸い口
+box((0.3, 0.2, 0.1), (0, -1.08, 0.2), VAC_D, bevel=0.04)
+box((0.8, 0.03, 0.085), (0, -1.288, 0.075), VOID)                            # 口の中
+for i in range(6):                                                           # 歯（ブラシ）
+    box((0.075, 0.03, 0.045), (-0.325 + i * 0.13, -1.295, 0.1 if i % 2 == 0 else 0.092), CREAM)
+box((0.84, 0.05, 0.03), (0, -1.28, 0.128), VAC)                              # 上くちびる
+prop("vacuum_neck")
+
 # ---------- 書き出し ----------
 tris = 0
 for o in PROPS:
@@ -801,6 +873,22 @@ def shoot(names, cols, pitch, fname, wall=()):
         o.rotation_euler = (0, 0, 0)
 
 
+if "--yoru" in sys.argv:
+    shoot(["toy_block_a", "toy_block_b", "toy_block_c", "turret_bear"], 4, 2.0, "sheet_yoru.png")
+    for o in PROPS:
+        o.location = (0, 0, -500)
+    by = {o.name: o for o in PROPS}
+    by["vacuum_body"].location = by["vacuum_neck"].location = (0, 0, 0)
+    for (a, fn) in ((-62, "vac_front.png"), (-150, "vac_side.png")):
+        target = Vector((0, -0.1, 0.4))
+        a, e, d = math.radians(a), math.radians(30), 200
+        cam.location = target + Vector((d * math.cos(e) * math.cos(a), d * math.cos(e) * math.sin(a), d * math.sin(e)))
+        cam.rotation_euler = (target - cam.location).to_track_quat("-Z", "Y").to_euler()
+        cam_d.ortho_scale = 3.4
+        scene.render.resolution_x, scene.render.resolution_y = 900, 700
+        scene.render.filepath = str(OUT / fn)
+        bpy.ops.render.render(write_still=True)
+    sys.exit(0)
 if "--compare" in sys.argv:
     shoot(["teddy", "mug", "book_stack", "desk_lamp", "rocket", "robot", "globe", "toy_car"], 4, 4.6, "sheet_compare.png")
     sys.exit(0)

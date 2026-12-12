@@ -208,7 +208,7 @@ function put(name, x, z, ry = 0, o = {}) {
   (o.parent || room).add(m); return m;
 }
 const HP = Math.PI / 2;
-new GLTFLoader().load('../sekai/assets/room.glb', (glb) => {
+new GLTFLoader().load('../sekai/assets/room.glb?v=9', (glb) => {
   glb.scene.traverse((o) => {
     if (!o.isMesh) return;
     o.castShadow = o.receiveShadow = true;
@@ -222,7 +222,7 @@ new GLTFLoader().load('../sekai/assets/room.glb', (glb) => {
   named.rug_a.color.set(0x8ea6cc); named.rug_b.color.set(0xb4c4dc);
   Object.assign(named.ghost, { transparent: true, opacity: 0.82, emissiveIntensity: 0.55 }); named.ghost.emissive.set(0x9fc8ff);
   named.bug_eye.emissiveIntensity = 2.2; named.nightlight.emissiveIntensity = 1.8; named.robot_eye.emissiveIntensity = 1.5;
-  named.bulb.emissiveIntensity = 0.15; named.star.emissive.set(0xd8ffc8); named.star.emissiveIntensity = 1.2;
+  named.bulb.emissiveIntensity = 0.15; named.vac_eye.emissiveIntensity = 2.4; named.star.emissive.set(0xd8ffc8); named.star.emissiveIntensity = 1.2;
   props.window.traverse((o) => { if (o.isMesh && ['sky', 'moon', 'moon_shade', 'hill', 'house_window', 'star'].includes(o.material.name)) o.visible = false; });
 
   // ベッドと眠る子（奥の壁ぎわ。ふとんのすそが盤面の奥の辺に届く＝敵の目的地）
@@ -399,24 +399,43 @@ const zoneMesh = new THREE.Mesh(new THREE.CircleGeometry(NOBUILD, 40, Math.PI, M
 let bugParts = [];   // 敵（ホコリ虫）をまとめて描くための部品
 
 const BLOCK_COLORS = [0xe8615a, 0xf4b942, 0x5fb878, 0x4f9dde, 0xb07cd8];
-const blockGeo = new THREE.BoxGeometry(0.92, 0.6, 0.92);
-const blockMats = BLOCK_COLORS.map((c) => std(c, { roughness: 0.6 }));
+const clonePatched = (m) => { const c = m.clone(); c.userData = { ...c.userData, patched: false }; return patch(c); };
+const blockPaints = [];
+function blockModel(x, z, ci) { // おもちゃの積み木（上の模様3種・向きはマスごとに決まる）
+  const n = BLOCK_COLORS.length, k = ((ci % n) + n) % n, m = props['toy_block_' + 'abc'[(((x * 7 + z * 13) % 3) + 3) % 3]].clone();
+  if (!blockPaints[k]) { blockPaints[k] = clonePatched(named.block_paint); blockPaints[k].color.set(BLOCK_COLORS[k]); }
+  m.traverse((o) => { if (o.isMesh && o.material.name === 'block_paint') o.material = blockPaints[k]; });
+  m.rotation.y = ((((x * 3 + z * 5) % 4) + 4) % 4) * Math.PI / 2; m.position.set(x + 0.5, 0, z + 0.5); return m;
+}
+// 味方のおもちゃの足元で光る輪（飾りのおもちゃと見分けるため）
+const allyTex = (() => { const c = document.createElement('canvas'); c.width = c.height = 128; const g = c.getContext('2d');
+  const gr = g.createRadialGradient(64, 64, 0, 64, 64, 64); gr.addColorStop(0, 'rgba(255,255,255,0.16)'); gr.addColorStop(0.55, 'rgba(255,255,255,0.1)'); gr.addColorStop(0.74, 'rgba(255,255,255,1)'); gr.addColorStop(0.8, 'rgba(255,255,255,0.5)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
+  g.fillStyle = gr; g.fillRect(0, 0, 128, 128); g.fillStyle = '#fff';
+  for (let i = 0; i < 6; i++) { const a = i * Math.PI / 3; g.beginPath(); g.arc(64 + Math.cos(a) * 47, 64 + Math.sin(a) * 47, 5, 0, 7); g.fill(); }
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t; })();
+const allyMat = new THREE.MeshBasicMaterial({ map: allyTex, color: 0xffdf9a, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending });
+const allyGeo = new THREE.PlaneGeometry(1, 1);
+function allyBase(it, size) { const m = new THREE.Mesh(allyGeo, allyMat); m.rotation.x = -Math.PI / 2; m.position.y = 0.05; m.scale.setScalar(it.high ? Math.min(size, 1.12) : size); m.renderOrder = 5; it.base = m; return m; }
+// 飾りのおもちゃ（床の障害物）は暗めの色にする
+const dimMats = new Map();
+function dimmed(m) { if (!m.isMeshStandardMaterial) return m; if (!dimMats.has(m)) { const c = clonePatched(m); c.color.multiplyScalar(0.5); c.emissiveIntensity *= 0.2; dimMats.set(m, c); } return dimMats.get(m); }
 function shadow(o) { o.traverse((m) => { if (m.isMesh) { m.castShadow = true; m.receiveShadow = true; } }); return o; }
 function buildMesh(it) {
   const g = new THREE.Group(), [cx, cz] = it.cells[0];
   if (it.type === 'tower') {
-    it.model = (it.kind === 'cannon' ? props.turret_robot : props.turret_bear).clone(); it.model.scale.setScalar(0.8); g.add(it.model);
+    it.model = (it.kind === 'cannon' ? props.turret_robot : props.turret_bear).clone(); it.model.scale.setScalar(0.8); g.add(it.model); g.add(allyBase(it, 1.32));
     it.ring = makeRing(0x9fd0ff, 0.8); it.ring.position.y = 0.03 - it.high; it.ring.visible = false; g.add(it.ring);
     g.position.set(cx + 0.5, it.high, cz + 0.5);
   } else if (it.type === 'light') {
-    const m = props.mushroom_light.clone(); m.scale.setScalar(0.45); g.add(m);
+    const m = props.mushroom_light.clone(); m.scale.setScalar(0.45); g.add(m); it.model = m; g.add(allyBase(it, 0.95));
     it.disc = new THREE.Mesh(discGeo, new THREE.MeshBasicMaterial({ map: glowTex, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending })); it.disc.rotation.x = -Math.PI / 2; it.disc.position.y = 0.03 - it.high; it.disc.renderOrder = 4; g.add(it.disc);
     g.position.set(cx + 0.5, it.high, cz + 0.5);
   } else if (it.type === 'block') {
-    for (const [x, z] of it.cells) { const b = new THREE.Mesh(blockGeo, blockMats[it.color % blockMats.length]); b.position.set(x + 0.5, 0.3, z + 0.5); g.add(b); }
+    for (const [x, z] of it.cells) g.add(blockModel(x, z, it.color));
     shadow(g);
   } else if (it.type === 'prop') {
     const m = props[it.kind].clone(); if (it.o.s) m.scale.setScalar(it.o.s); m.rotation.y = it.o.ry || 0; g.add(m);
+    if (!it.o.top) m.traverse((o) => { if (o.isMesh) o.material = dimmed(o.material); });   // 高台（本・ノート）は使う物なのでそのまま
     g.position.set(it.x0 + it.w / 2, 0, it.z0 + it.d / 2);
   }
   it.mesh = g; scene.add(g); refreshItemLook(it);
@@ -610,13 +629,10 @@ function suck(blocks) { // 掃除機が積み木を吸いこむ
   for (const b of blocks) { scene.remove(b.mesh); items = items.filter((it) => it !== b); dropToys(b); boom = { x: b.cells[0][0] + 0.5, z: b.cells[0][1] + 0.5, t: 0.25 }; }
   rebuildFields(); uiDirty = true;
 }
-function makeVacuum() {
-  const g = new THREE.Group(), red = std(0xd0483e, { roughness: 0.45 }), dark = std(0x2a2d3a, { roughness: 0.6 }), grey = std(0x9aa3b5, { roughness: 0.4 });
-  const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.42, 0.5, 6, 14), red); body.rotation.x = Math.PI / 2; body.position.y = 0.5; g.add(body);
-  for (const sx of [-1, 1]) { const w = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.3, 0.12, 16), dark); w.rotation.z = Math.PI / 2; w.position.set(sx * 0.46, 0.3, -0.15); g.add(w); }
-  const hose = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 0.75, 10), grey); hose.rotation.x = Math.PI * 0.36; hose.position.set(0, 0.36, 0.86); g.add(hose);
-  const noz = new THREE.Mesh(new THREE.BoxGeometry(1.0, 0.16, 0.32), dark); noz.position.set(0, 0.1, 1.18); g.add(noz);
-  for (const sx of [-1, 1]) { const e = new THREE.Mesh(new THREE.SphereGeometry(0.075, 10, 8), new THREE.MeshBasicMaterial({ color: 0xfff2a8 })); e.position.set(sx * 0.17, 0.72, 0.36); g.add(e); }
+function makeVacuum() { // Blender で作った掃除機。首（ホースと吸い口）だけ別に振る
+  const g = new THREE.Group(), inner = new THREE.Group(), neck = props.vacuum_neck.clone(); g.add(inner); inner.add(props.vacuum_body.clone(), neck);
+  g.userData.inner = inner; g.userData.neck = neck;
+  for (const sx of [-1, 1]) { const h = halo(sx * 0.2, 0.63, 0.42, 0.34, new THREE.Color(0xffe9a0).multiplyScalar(0.7), inner); h.renderOrder = 8; }
   shadow(g);
   const bg = new THREE.Sprite(new THREE.SpriteMaterial({ color: 0x1a1020, depthTest: false })); bg.center.set(0, 0.5); bg.scale.set(1.5, 0.12, 1); bg.position.set(-0.75, 1.5, 0); bg.renderOrder = 9; g.add(bg);
   const bar = new THREE.Sprite(new THREE.SpriteMaterial({ color: 0xff6a6a, depthTest: false })); bar.center.set(0, 0.5); bar.position.set(-0.75, 1.5, 0); bar.renderOrder = 10; g.add(bar); g.userData.bar = bar;
@@ -872,10 +888,13 @@ const boomMesh = new THREE.Mesh(discGeo, flat(0xffd9a0, 0.6)); boomMesh.rotation
 
 function draw() {
   let n = 0, mk = 0, hp = 0; camR.setFromMatrixColumn(camera.matrixWorld, 0);
+  { const tt = U.uTime.value; allyMat.opacity = 0.62 + 0.2 * Math.sin(tt * 2.4);   // 味方は足元が光り、小さく息をする（飾りは動かない）
+    for (const it of items) if (it.base) { it.base.rotation.z = tt * 0.5; const s0 = it.type === 'light' ? 0.45 : 0.8; it.model.scale.y = s0 * (1 + 0.03 * Math.sin(tt * 2.6 + it.cells[0][0] * 1.7 + it.cells[0][1] * 2.3)); } }
   for (const e of foes) {
     if (e.boss) { // 掃除機
       const k = e.dying ? Math.max(0.01, 1 - e.dying / 0.25) : 1; e.mesh.position.set(e.x, 0, e.z); e.mesh.scale.setScalar(k * 1.1);
       if (Math.hypot(e.vx, e.vz) > 0.01) e.mesh.rotation.y = Math.atan2(e.vx, e.vz);
+      const ud = e.mesh.userData, tt = U.uTime.value; ud.neck.rotation.y = Math.sin(tt * 1.6) * 0.15; ud.inner.position.y = Math.abs(Math.sin(tt * 17)) * 0.012; ud.inner.rotation.z = Math.sin(tt * 2.6) * 0.035;
       e.mesh.userData.bar.scale.set(1.5 * Math.max(0, e.hp) / e.maxHp + 0.001, 0.12, 1); continue;
     }
     const s = (e.dying ? Math.max(0, 1 - e.dying / 0.25) : 1) * KINDS[e.kind].size * 0.6 * (e.type === 'fast' ? 0.68 : 1);
@@ -1031,8 +1050,8 @@ function showGhost(cell) {
   const c = canPlace(tool, cell[0], cell[1]);
   c.cells.forEach(([x, z], i) => { const g = ghostCells[i]; g.visible = true; const pr = propAt(x, z); g.position.set(x + 0.5, (c.high || (pr ? 1 : 0)) + 0.05, z + 0.5); g.material.color.set(c.ok ? 0x5fb878 : 0xff5a4a); });
   if (SHAPES[tool]) c.cells.forEach(([x, z], i) => {
-    if (!ghostBlocks[i]) { const b = new THREE.Mesh(blockGeo, new THREE.MeshStandardMaterial({ transparent: true, opacity: 0.55, depthWrite: false, roughness: 0.6 })); b.renderOrder = 7; scene.add(b); ghostBlocks[i] = b; }
-    const b = ghostBlocks[i]; b.visible = true; b.position.set(x + 0.5, 0.3, z + 0.5); b.material.color.set(BLOCK_COLORS[nextColor % BLOCK_COLORS.length]); b.material.opacity = c.ok ? 0.55 : 0.28;
+    if (!ghostBlocks[i]) { const b = props.toy_block_a.clone(); b.userData.mats = []; b.traverse((o) => { if (o.isMesh) { const m = o.material.clone(); m.transparent = true; m.depthWrite = false; o.material = m; o.castShadow = false; o.renderOrder = 7; b.userData.mats.push(m); } }); scene.add(b); ghostBlocks[i] = b; }
+    const b = ghostBlocks[i]; b.visible = true; b.position.set(x + 0.5, 0, z + 0.5); for (const m of b.userData.mats) { if (m.name === 'block_paint') m.color.set(BLOCK_COLORS[nextColor % BLOCK_COLORS.length]); m.opacity = c.ok ? 0.6 : 0.28; }
   });
   else { const m = ghostModel(tool); m.visible = true; m.position.set(cell[0] + 0.5, c.high || 0, cell[1] + 0.5); setGhostAlpha(m, c.ok ? 0.72 : 0.3); }
   const hi = { high: c.high, kind: tool === 'cannon' ? 'cannon' : 'bow' }, R = tool === 'tower' || tool === 'cannon' ? towerRange(hi) : tool === 'light' ? lightR(hi) : 0;
