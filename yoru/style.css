@@ -87,3 +87,15 @@ body.touch #rotL, body.touch #rotR, body.touch #zoomIn, body.touch #zoomOut, bod
 #sound { align-items: center; }
 #sound span { font-size: 15px; opacity: .85; }
 #sound input { flex: 1 1 0; min-width: 0; accent-color: #f4b942; }
+
+/* 10夜版：夜の途中の3択のゲージ、札の種類 */
+#gauge { position: absolute; left: 8px; top: 62px; width: 150px; height: 7px; border-radius: 4px; background: rgba(15,20,40,.7); overflow: hidden; pointer-events: none; }
+#gauge[hidden] { display: none; }
+#gauge i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, #8fd8ff, #fff3c0); transition: width .25s; }
+#reward.mid { background: rgba(4,6,15,.25); justify-content: flex-start; padding-top: 70px; }
+#rewardCards button em { display: inline-block; font-style: normal; font-size: 10px; padding: 1px 8px; border-radius: 999px; background: #44507f; margin-bottom: 5px; }
+#rewardCards button.toy { border-color: #ffd98a; } #rewardCards button.toy em { background: #a8731c; }
+#rewardCards button.quirk { border-color: #c9a0ff; } #rewardCards button.quirk em { background: #6a3fb0; }
+#rewardCards button.evo { border-color: #ff9ec4; background: #4a2350; } #rewardCards button.evo em { background: #c0407a; }
+#rewardCards button i { display: block; font-style: normal; font-size: 10px; opacity: .75; margin-top: 5px; letter-spacing: 1px; }
+@media (max-width: 520px) { #rewardCards { gap: 6px; } #rewardCards button { padding: 7px 10px; } #reward.mid { padding-top: 60px; } }
