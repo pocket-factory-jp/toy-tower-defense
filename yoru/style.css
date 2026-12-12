@@ -82,3 +82,8 @@ html, body { background: #04060f; }
 /* スマホ（指で操作しているとき）：回転・拡大縮小・1マス移動のボタンは出さない */
 body.touch #rotL, body.touch #rotR, body.touch #zoomIn, body.touch #zoomOut, body.touch #confirm [data-n] { display: none; }
 #hint:empty { display: none; }
+#mute { position: absolute; right: 6px; top: 28px; min-height: 36px; min-width: 36px; padding: 2px 6px; font-size: 17px; background: rgba(51,61,102,.85); }
+#mute.off { opacity: .6; }
+#sound { align-items: center; }
+#sound span { font-size: 15px; opacity: .85; }
+#sound input { flex: 1 1 0; min-width: 0; accent-color: #f4b942; }

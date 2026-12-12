@@ -2,6 +2,7 @@
 // 部屋の見た目は sekai/main.js と同じ作り方。遊びのルールは js/main.js（おためし箱 v11）と同じ。
 import * as THREE from '../sekai/vendor/three-gltf.min.js';
 import { GLTFLoader } from '../sekai/vendor/three-gltf.min.js';
+import * as snd from './audio.js?v=4';
 
 const q = new URLSearchParams(location.search);
 const W = 15;                         // 部屋の半分の広さ（マス）
@@ -585,15 +586,16 @@ function canPlace(t, cx, cz) {
 }
 function place(t, cx, cz) {
   const c = canPlace(t, cx, cz);
-  if (!c.ok) { toast(c.why); return false; }
+  if (!c.ok) { toast(c.why); snd.sfx('no'); return false; }
   const it = { cells: c.cells, high: c.high || 0, paid: c.cost, onBlock: !!c.onBlock };
   if (t === 'tower' || t === 'cannon') Object.assign(it, { type: 'tower', kind: t === 'cannon' ? 'cannon' : 'bow', cool: 0 });
   else if (t === 'light') it.type = 'light';
   else Object.assign(it, { type: 'block', color: nextColor++ });
   shards -= it.paid; items.push(it); buildMesh(it); rebuildFields(); updateButtons();
+  snd.sfx(it.type === 'block' ? 'block' : it.type);
   return true;
 }
-function removeItem(it) { scene.remove(it.mesh); items = items.filter((x) => x !== it); shards += it.paid || 0; rebuildFields(); updateButtons(); }
+function removeItem(it) { snd.sfx('remove'); scene.remove(it.mesh); items = items.filter((x) => x !== it); shards += it.paid || 0; rebuildFields(); updateButtons(); }
 function unblock() { // 道がふさがっていたら、積み木を新しい順に手持ちへ戻す
   let moved = 0;
   while (!pathStillOpen()) { const b = items.filter((it) => it.type === 'block').pop(); if (!b) break; scene.remove(b.mesh); items = items.filter((it) => it !== b); dropToys(b); shards += b.paid || 0; moved++; }
@@ -604,6 +606,7 @@ function dropToys(b) { // 積み木がなくなったら、上のおもちゃは
   for (const it of items) if (it.onBlock && b.cells.some(([x, z]) => covers(it, x, z))) { it.onBlock = false; it.high = 0; scene.remove(it.mesh); buildMesh(it); }
 }
 function suck(blocks) { // 掃除機が積み木を吸いこむ
+  snd.sfx('suck');
   for (const b of blocks) { scene.remove(b.mesh); items = items.filter((it) => it !== b); dropToys(b); boom = { x: b.cells[0][0] + 0.5, z: b.cells[0][1] + 0.5, t: 0.25 }; }
   rebuildFields(); uiDirty = true;
 }
@@ -662,7 +665,7 @@ function stepFoes(dt) {
     if (e.approach) { dx = e.ax; dz = e.az; if (passable(e.x, e.z, g)) e.approach = false; }
     else {
       const lit = lightAmt[nj(e.z) * GW + ni(e.x)];
-      if (lit > 0.05) { if (!e.lit && e.dark > 1.2) { e.startle = 0.5; if (!e.everLit) { e.everLit = true; litCount++; } } e.lit = lit; e.dark = 0; }
+      if (lit > 0.05) { if (!e.lit && e.dark > 1.2) { e.startle = 0.5; snd.sfx('squeak'); if (!e.everLit) { e.everLit = true; litCount++; } } e.lit = lit; e.dark = 0; }
       else { e.lit = 0; e.dark += dt; }
       if (e.startle > 0) { e.startle -= dt; sp *= 0.05; } else if (e.lit) sp *= lightMode === 'weak' ? P.weakSpeed : lightMode === 'avoid' ? 1.2 : 1;
       [dx, dz] = fieldDir(e);
@@ -692,7 +695,7 @@ function stepFoes(dt) {
       const eg = g[e.gi] || g[0]; if (eg.edge === 'z1') e.x = Math.max(eg.a + ER, Math.min(eg.b - ER, e.x)); else e.z = Math.max(eg.a + ER, Math.min(eg.b - ER, e.z));
       continue;
     }
-    if (e.boss) { if (!passable(e.x, e.z, g)) { e.x = e.px; e.z = e.pz; } if (e.z < B.z0 - 0.35) { e.gone = true; dream = Math.max(0, dream - 10); bump = 1; } continue; }
+    if (e.boss) { if (!passable(e.x, e.z, g)) { e.x = e.px; e.z = e.pz; } if (e.z < B.z0 - 0.35) { e.gone = true; dream = Math.max(0, dream - 10); bump = 1; snd.sfx('leakBig'); } continue; }
     for (const it of posts) { const r = (it.type === 'light' ? 0.2 : 0.34) + ER, dx = e.x - cx0(it), dz = e.z - cz0(it), dd = Math.hypot(dx, dz); if (dd < r && dd > 1e-6) { e.x += dx / dd * (r - dd); e.z += dz / dd * (r - dd); } }
     const cx = Math.floor(e.x), cz = Math.floor(e.z);
     for (let z = cz - 1; z <= cz + 1; z++) for (let x = cx - 1; x <= cx + 1; x++) {
@@ -703,7 +706,7 @@ function stepFoes(dt) {
     }
     // 光の縁は越えられない（湧き口と、ふとんのすその前だけ開いている）
     if (!passable(e.x, e.z, g)) { if (passable(e.px, e.z, g)) e.x = e.px; else if (passable(e.x, e.pz, g)) e.z = e.pz; else { e.x = e.px; e.z = e.pz; } }
-    if (e.z < B.z0 - 0.35) { e.gone = true; dream = Math.max(0, dream - 1); bump = 1; }
+    if (e.z < B.z0 - 0.35) { e.gone = true; dream = Math.max(0, dream - 1); bump = 1; snd.sfx('leak'); }
   }
   foes = foes.filter((e) => { const keep = !e.gone && e.dying < 0.25; if (!keep && e.mesh) scene.remove(e.mesh); return keep; });
 }
@@ -722,12 +725,13 @@ function stepTowers(dt) {
     if (best && arrows.length < 300) {
       best.incoming += dmg; t.cool = 1 / towerFire(t); t.model.rotation.y = Math.atan2(best.x - tx, best.z - tz);
       arrows.push({ x: tx, y: 1.5 + t.high, z: tz, e: best, dmg, splash: t.kind === 'cannon' ? CANNON_SPLASH : 0 });
+      snd.sfx(t.kind === 'cannon' ? 'cannon' : 'bow');
     } else t.cool = 0;
   }
   for (const a of arrows) {
     const e = a.e; if ((e.dying && !a.splash) || e.gone) { a.done = true; continue; }
     const dx = e.x - a.x, dy = 0.2 - a.y, dz = e.z - a.z, l = Math.hypot(dx, dy, dz), s = 11 * dt;
-    if (l <= s + 0.05) { a.done = true; e.incoming -= a.dmg; if (a.splash) { for (const f of foes) if (!f.gone && Math.hypot(f.x - e.x, f.z - e.z) <= a.splash) hurt(f, a.dmg); boom = { x: e.x, z: e.z, t: 0.25 }; } else hurt(e, a.dmg); }
+    if (l <= s + 0.05) { a.done = true; e.incoming -= a.dmg; if (a.splash) { for (const f of foes) if (!f.gone && Math.hypot(f.x - e.x, f.z - e.z) <= a.splash) hurt(f, a.dmg); boom = { x: e.x, z: e.z, t: 0.25 }; snd.sfx('boom'); } else hurt(e, a.dmg); }
     else { a.x += dx / l * s; a.y += dy / l * s; a.z += dz / l * s; a.dx = dx; a.dy = dy; a.dz = dz; }
   }
   arrows = arrows.filter((a) => !a.done);
@@ -739,13 +743,17 @@ function hurt(e, dmg) { // 矢や砲弾が当たったとき
   if (lightMode === 'reveal' && !e.lit && !e.boss && Math.random() * 100 < P.miss) { missCount++; return; }   // 暗がりの影には当たりにくい
   if (lightMode === 'weak' && e.lit) dmg *= P.weakDmg;
   e.hp -= dmg;
-  if (e.hp <= 1e-6) { e.dying = 0.001; killed++; shards += e.boss ? 30 : 1; uiDirty = true; }
+  if (e.hp <= 1e-6) { e.dying = 0.001; killed++; shards += e.boss ? 30 : 1; uiDirty = true; if (e.boss) snd.sfx('bossDown'); else { snd.sfx('pop'); snd.sfx('shard'); } }
+  else snd.sfx('hit');
 }
 
 // ---------- 夜の流れ ----------
 const waveSize = (n) => Math.round(P.count + P.countAdd * (n - 1));
 function setPhase(p) {
   phase = p; setPending(null);
+  snd.drone(false); snd.setDuck(false);
+  snd.music(p === 'wave' ? 'night' : p === 'lose' ? null : 'prep');
+  if (p === 'wave') snd.sfx('nightStart'); else if (p === 'reward') snd.sfx('clear'); else if (p === 'win' || p === 'lose') snd.sfx(p);
   if (p === 'expand') openExpand(); else closeExpand();
   if (p === 'reward') openReward(); else rewardEl.hidden = true;
   if (p === 'win' || p === 'lose') {
@@ -759,8 +767,9 @@ function step(dt) {
   clock += dt;
   if (phase !== 'wave') return;
   waveClock += dt;
-  if (toSpawn > 0) { spawnAcc += dt * (P.rate + (night - 1) * 0.5); while (spawnAcc >= 1 && toSpawn > 0) { spawnAcc--; toSpawn--; const idx = waveSize(night) - toSpawn; spawnFoe(idx, night >= 2 && Math.random() * 100 < P.fastPct ? 'fast' : 'dust'); if (night === NIGHTS && idx === (waveSize(night) >> 1)) spawnFoe(0, 'boss'); } }
+  if (toSpawn > 0) { spawnAcc += dt * (P.rate + (night - 1) * 0.5); while (spawnAcc >= 1 && toSpawn > 0) { spawnAcc--; toSpawn--; const idx = waveSize(night) - toSpawn; spawnFoe(idx, night >= 2 && Math.random() * 100 < P.fastPct ? 'fast' : 'dust'); if (night === NIGHTS && idx === (waveSize(night) >> 1)) { spawnFoe(0, 'boss'); snd.sfx('bossIn'); } } }
   refreshCrowd(dt); stepFoes(dt); stepTowers(dt);
+  const bossOn = foes.some((e) => e.boss && !e.dying); snd.drone(bossOn); snd.music(bossOn ? 'boss' : 'night');
   if (dream <= 0) { clearFoes(); arrows = []; toSpawn = 0; setPhase('lose'); return; }
   if (toSpawn === 0 && foes.length === 0) {
     arrows = [];
@@ -792,6 +801,7 @@ function closeExpand() { expanding = false; cands = []; U.uCandOn.value = 0; U.u
 function candAt(cx, cy) { const p = groundAt(cx, cy); if (!p) return -1; return cands.findIndex((c) => p.x >= c.r[0] - 0.5 && p.x <= c.r[2] + 0.5 && p.z >= c.r[1] - 0.5 && p.z <= c.r[3] + 0.5); }
 function pickCand(i) {
   const c = cands[i]; if (!c) return;
+  snd.sfx('expand');
   B[c.k] = c.v; prevEdge = gateEdge; gateEdge = c.k; if (c.k === 'z1') frontGrows++;   // 湧き口は新しく開いた辺へ移る
   nextNight();
 }
@@ -824,7 +834,7 @@ function openReward() {
 }
 function pickReward(i) {
   const r = offers[i]; if (!r || phase !== 'reward') return;
-  r.take(); taken[r.id] = (taken[r.id] || 0) + 1; offers = [];
+  r.take(); taken[r.id] = (taken[r.id] || 0) + 1; offers = []; snd.sfx('reward');
   for (const it of items) refreshItemLook(it);
   toast(`${r.name}`, 2200); setPhase('expand'); rebuildFields(); updateButtons();
 }
@@ -1031,7 +1041,7 @@ function setPending(cell) {
 }
 function commit(cell) {
   if (!tool || !cell || !(phase === 'prep' || phase === 'wave')) return false;
-  if (tool === 'erase') { const it = itemAt(cell[0], cell[1]); if (it && it.type === 'prop') { toast('床の物は動かせません'); return false; } if (!it) return false; removeItem(it); return true; }
+  if (tool === 'erase') { const it = itemAt(cell[0], cell[1]); if (it && it.type === 'prop') { toast('床の物は動かせません'); snd.sfx('no'); return false; } if (!it) return false; removeItem(it); return true; }
   return place(tool, cell[0], cell[1]);
 }
 function cancelPlacing(dropTool) { setPending(null); if (dropTool) { tool = null; updateButtons(); } showGhost(null); }
@@ -1158,9 +1168,20 @@ for (const [id, label] of TOOLS) {
   toolsEl.append(b);
 }
 document.getElementById('start').onclick = startNight;
-document.getElementById('pause').onclick = () => { paused = !paused; updateButtons(); };
+document.getElementById('pause').onclick = () => { paused = !paused; snd.setDuck(paused); updateButtons(); };
 document.getElementById('speed').onclick = () => { timeScale = timeScale % 3 + 1; updateButtons(); };
 document.getElementById('again').onclick = () => location.reload();
+// 音：ボタンを押した音、消音ボタン、音量つまみ
+document.addEventListener('click', (ev) => { const b = ev.target.closest('button'); if (b && b.id !== 'cOk' && b.id !== 'mute') snd.sfx('tick'); }, true);
+const muteEl = document.getElementById('mute');
+const showMute = () => { muteEl.textContent = snd.settings.mute ? '🔇' : '🔊'; muteEl.classList.toggle('off', snd.settings.mute); };
+muteEl.onclick = () => { snd.unlock(); snd.setMute(!snd.settings.mute); showMute(); if (!snd.settings.mute) snd.sfx('tick'); };
+for (const [id, kind, test] of [['volMusic', 'music', null], ['volSfx', 'sfx', 'light']]) {
+  const inp = document.getElementById(id); inp.value = Math.round(snd.settings[kind] * 100);
+  inp.oninput = () => { snd.setVolume(kind, inp.value / 100); if (snd.settings.mute) { snd.setMute(false); showMute(); } };
+  if (test) inp.onchange = () => snd.sfx(test);
+}
+showMute();
 const slidersEl = document.getElementById('sliders');
 function buildSliders() {
   slidersEl.innerHTML = '';

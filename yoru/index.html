@@ -4,14 +4,15 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
 <title>Toy Tower Defense 5つの夜</title>
-<link rel="stylesheet" href="style.css?v=3">
+<link rel="stylesheet" href="style.css?v=4">
 </head>
 <body>
 <div id="app">
   <div id="stage">
     <canvas id="view"></canvas>
     <div id="stats"></div>
-    <div id="version">5つの夜 v3</div>
+    <div id="version">5つの夜 v4</div>
+    <button id="mute" title="音を消す／出す">🔊</button>
     <div id="slow" hidden>ゆっくり中</div>
     <div id="labels"></div>
     <div id="toast"></div>
@@ -39,6 +40,7 @@
       <button id="pause">⏸ 一時停止</button>
       <button id="speed">速さ ×1</button>
     </div>
+    <div class="row" id="sound"><span title="音楽">♪</span><input id="volMusic" type="range" min="0" max="100" step="1" aria-label="音楽の大きさ"><span title="効果音">🔔</span><input id="volSfx" type="range" min="0" max="100" step="1" aria-label="効果音の大きさ"></div>
     <div class="row" id="lmode"><span>明かりの効き目</span></div>
     <details id="tune">
       <summary>調整つまみ</summary>
@@ -47,6 +49,6 @@
     </details>
   </div>
 </div>
-<script type="module" src="main.js?v=3"></script>
+<script type="module" src="main.js?v=4"></script>
 </body>
 </html>
