@@ -1003,8 +1003,18 @@ function trace(extraCells, extraLight, mesh) {
   if (mesh === routeDots) routePaths = paths;
 }
 function hidePreview() { pathDots.count = 0; previewKey = ''; }
+// 置く前に見せる、半透明のおもちゃ
+const ghostModels = {}, ghostBlocks = [];
+function ghostModel(t) {
+  if (ghostModels[t]) return ghostModels[t];
+  const src = t === 'cannon' ? props.turret_robot : t === 'light' ? props.mushroom_light : props.turret_bear, m = src.clone(); m.scale.setScalar(t === 'light' ? 0.45 : 0.8);
+  m.traverse((o) => { if (o.isMesh) { o.material = patch(o.material.clone()); o.material.transparent = true; o.material.opacity = 0.72; o.material.depthWrite = false; o.castShadow = false; o.renderOrder = 7; } });
+  m.visible = false; scene.add(m); return (ghostModels[t] = m);
+}
+function setGhostAlpha(m, a) { m.traverse((o) => { if (o.isMesh) o.material.opacity = a; }); }
+function hideGhostModels() { for (const k in ghostModels) ghostModels[k].visible = false; for (const b of ghostBlocks) b.visible = false; }
 function showGhost(cell) {
-  hoverCell = cell;
+  hoverCell = cell; hideGhostModels();
   for (const g of ghostCells) g.visible = false; ghostRing.visible = false;
   const live = !expanding && (phase === 'prep' || phase === 'wave'), show = !!tool && !!cell && live;
   const focus = live && cell ? occupantAt(cell[0], cell[1]) : null;      // 指やマウスの下のタワーだけ、範囲の輪を出す
@@ -1019,6 +1029,11 @@ function showGhost(cell) {
   }
   const c = canPlace(tool, cell[0], cell[1]);
   c.cells.forEach(([x, z], i) => { const g = ghostCells[i]; g.visible = true; const pr = propAt(x, z); g.position.set(x + 0.5, (c.high || (pr ? 1 : 0)) + 0.05, z + 0.5); g.material.color.set(c.ok ? 0x5fb878 : 0xff5a4a); });
+  if (SHAPES[tool]) c.cells.forEach(([x, z], i) => {
+    if (!ghostBlocks[i]) { const b = new THREE.Mesh(blockGeo, new THREE.MeshStandardMaterial({ transparent: true, opacity: 0.55, depthWrite: false, roughness: 0.6 })); b.renderOrder = 7; scene.add(b); ghostBlocks[i] = b; }
+    const b = ghostBlocks[i]; b.visible = true; b.position.set(x + 0.5, 0.3, z + 0.5); b.material.color.set(BLOCK_COLORS[nextColor % BLOCK_COLORS.length]); b.material.opacity = c.ok ? 0.55 : 0.28;
+  });
+  else { const m = ghostModel(tool); m.visible = true; m.position.set(cell[0] + 0.5, c.high || 0, cell[1] + 0.5); setGhostAlpha(m, c.ok ? 0.72 : 0.3); }
   const hi = { high: c.high, kind: tool === 'cannon' ? 'cannon' : 'bow' }, R = tool === 'tower' || tool === 'cannon' ? towerRange(hi) : tool === 'light' ? lightR(hi) : 0;
   if (R) { ghostRing.visible = true; ghostRing.scale.setScalar(R); ghostRing.position.set(cell[0] + 0.5, 0.05, cell[1] + 0.5); }
   if (c.ok && SHAPES[tool]) previewPath(c.cells, null);
