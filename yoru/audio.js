@@ -5,7 +5,8 @@ const S = { music: 0.6, sfx: 0.8, mute: false };
 try { const sv = JSON.parse(localStorage.getItem(KEY) || '{}'); for (const k of ['music', 'sfx']) if (typeof sv[k] === 'number' && sv[k] >= 0 && sv[k] <= 1) S[k] = sv[k]; S.mute = !!sv.mute; } catch (e) { /* 初期値のまま */ }
 const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { /* 無視 */ } };
 
-const TRACKS = { prep: 'audio/prep.mp3', night: 'audio/night.mp3', boss: 'audio/boss.mp3' };
+const at = (f) => new URL(f, import.meta.url).href.split('?')[0];   // このファイルの場所から探す（別のページからも同じ曲を使える）
+const TRACKS = { prep: at('audio/prep.mp3'), night: at('audio/night.mp3'), boss: at('audio/boss.mp3') };
 const TRACK_GAIN = { prep: 1, night: 0.8, boss: 0.8 };
 const LOOP_PAD = 0.5, LOOP_LEN = { prep: 68.571, night: 73.846, boss: 72.727 };   // 曲の前後に0.5秒の余白、その間が輪になる
 const VER = new URL(import.meta.url).search;

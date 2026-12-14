@@ -1,0 +1,106 @@
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; overflow: hidden; background: #171d33; color: #f3efe6;
+  font-family: system-ui, -apple-system, "Hiragino Sans", "Noto Sans JP", sans-serif;
+  -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent; }
+#app { display: flex; flex-direction: column; height: 100dvh; max-width: 720px; margin: 0 auto; }
+#stage { position: relative; flex: 1 1 auto; min-height: 40dvh; }
+#view { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
+#stats { position: absolute; left: 8px; top: 8px; font-size: 13px; line-height: 1.5; background: rgba(15,20,40,.6);
+  padding: 4px 8px; border-radius: 8px; pointer-events: none; white-space: pre-line; }
+#version { position: absolute; right: 8px; top: 8px; font-size: 12px; opacity: .75; pointer-events: none; }
+#toast { position: absolute; left: 50%; bottom: 100px; transform: translateX(-50%); background: rgba(15,20,40,.85);
+  padding: 6px 12px; border-radius: 999px; font-size: 13px; opacity: 0; transition: opacity .25s; pointer-events: none; white-space: nowrap; }
+#toast.show { opacity: 1; }
+#panel { flex: 0 0 auto; max-height: 58dvh; overflow-y: auto; padding: 8px 8px calc(8px + env(safe-area-inset-bottom));
+  background: #222a47; border-top: 1px solid #3a4470; }
+.row { display: flex; gap: 6px; margin-bottom: 6px; }
+.row button { flex: 1 1 0; }
+button { font: inherit; font-size: 14px; color: inherit; background: #333d66; border: 2px solid transparent;
+  border-radius: 10px; padding: 9px 4px; min-height: 42px; }
+button.on { background: #f4b942; color: #2a2210; font-weight: 700; }
+#tools button.on { background: #5fb878; color: #10210f; }
+button.primary { background: #e8615a; font-weight: 700; }
+button:active { filter: brightness(1.2); }
+#hint { margin: 0 2px 6px; font-size: 12.5px; line-height: 1.45; opacity: .9; min-height: 2.9em; }
+details summary { padding: 6px 2px; font-size: 14px; }
+.slider { display: grid; grid-template-columns: 7.5em 1fr 3em; align-items: center; gap: 6px; font-size: 13px; padding: 3px 2px; }
+.slider input { width: 100%; }
+.slider output { text-align: right; font-variant-numeric: tabular-nums; }
+#reset, #rim { margin-top: 6px; width: 100%; }
+#tools { flex-wrap: wrap; }
+#tools button { flex: 1 1 18%; white-space: nowrap; }
+.row button { white-space: nowrap; }
+#props.on { background: #4f9dde; color: #0d1c2b; font-weight: 400; }
+#cam { position: absolute; right: 6px; bottom: 6px; display: flex; gap: 4px; }
+#cam button { min-height: 36px; min-width: 36px; padding: 4px 8px; font-size: 14px; background: rgba(51,61,102,.85); }
+#confirm { position: absolute; left: 6px; right: 6px; bottom: 48px; display: flex; gap: 4px; justify-content: center; }
+#confirm[hidden], #slow[hidden], #cRot[hidden] { display: none; }
+#confirm button { min-height: 40px; min-width: 40px; padding: 4px 8px; font-size: 17px; background: rgba(51,61,102,.92); }
+#confirm #cNo { order: 0; background: #7a4a55; }
+#confirm #cRot { order: 8; }
+#confirm #cOk { order: 9; background: #5fb878; color: #10210f; font-weight: 700; min-width: 64px; }
+#confirm #cOk:disabled { background: #6b6f80; color: #c9c9c9; }
+#slow { position: absolute; left: 8px; top: 62px; font-size: 12px; background: rgba(244,185,66,.9); color: #2a2210; padding: 2px 8px; border-radius: 999px; pointer-events: none; }
+#start, #pause, #speed, #props, #clear { font-size: 13px; padding: 9px 1px; }
+html, body { background: #04060f; }
+#app { max-width: none; }
+#panel { background: #1d2340; }
+#panel > * { max-width: 720px; margin-left: auto; margin-right: auto; }
+#labels { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+#labels div { position: absolute; transform: translate(-50%, 16px); background: rgba(15,22,48,.85); border: 1px solid #bfeaff; color: #eaf6ff;
+  padding: 3px 9px; border-radius: 10px; font-size: 11px; line-height: 1.35; white-space: nowrap; text-align: center; }
+#labels div b { display: block; font-size: 13px; }
+#banner { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px;
+  background: rgba(4,6,15,.72); text-align: center; padding: 20px; }
+#banner[hidden] { display: none; }
+#bannerText { font-size: 20px; line-height: 1.6; white-space: pre-line; }
+#again { padding: 10px 22px; background: #e8615a; font-weight: 700; }
+#tools button small { opacity: .8; font-weight: 400; }
+#tools button.empty { opacity: .45; }
+
+#gateTag { position: absolute; transform: translate(-50%, -50%); background: rgba(60,16,70,.88); border: 1px solid #ff8be0; color: #ffe6fa;
+  padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; white-space: nowrap; pointer-events: none; }
+#gateTag[hidden] { display: none; }
+#reward { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; background: rgba(4,6,15,.6); padding: 14px; }
+#reward[hidden] { display: none; }
+#rewardTitle { font-size: 17px; font-weight: 700; }
+#rewardCards { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; width: 100%; max-width: 720px; }
+#rewardCards button { flex: 1 1 200px; max-width: 230px; padding: 12px 10px; background: #26315e; border: 1px solid #bfeaff; border-radius: 12px; text-align: center; line-height: 1.45; white-space: normal; }
+#rewardCards button b { display: block; font-size: 14px; margin-bottom: 4px; color: #fff3c0; }
+#rewardCards button span { font-size: 12px; opacity: .9; }
+#lmode { align-items: center; }
+#lmode span { font-size: 12px; opacity: .8; white-space: nowrap; }
+#lmode button.on { background: #f4b942; color: #2a1c00; }
+#tools button[hidden] { display: none; }
+@media (max-width: 520px) { #rewardCards button { flex-basis: 100%; max-width: 320px; padding: 9px 10px; } }
+@media (max-width: 520px) {
+  #tools button { flex: 1 1 17%; min-width: 0; padding: 6px 2px; font-size: 12px; line-height: 1.3; }
+  #tools button small { display: block; }
+  #lmode button { padding-left: 4px; padding-right: 4px; }
+}
+
+/* スマホ（指で操作しているとき）：回転・拡大縮小・1マス移動のボタンは出さない */
+body.touch #rotL, body.touch #rotR, body.touch #zoomIn, body.touch #zoomOut, body.touch #confirm [data-n] { display: none; }
+#hint:empty { display: none; }
+#mute { position: absolute; right: 6px; top: 28px; min-height: 36px; min-width: 36px; padding: 2px 6px; font-size: 17px; background: rgba(51,61,102,.85); }
+#mute.off { opacity: .6; }
+#sound { align-items: center; }
+#sound span { font-size: 15px; opacity: .85; }
+#sound input { flex: 1 1 0; min-width: 0; accent-color: #f4b942; }
+
+/* 10夜版：夜の途中の3択のゲージ、札の種類 */
+#gauge { position: absolute; left: 8px; top: 62px; width: 150px; height: 7px; border-radius: 4px; background: rgba(15,20,40,.7); overflow: hidden; pointer-events: none; }
+#gauge[hidden] { display: none; }
+#gauge i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, #8fd8ff, #fff3c0); transition: width .25s; }
+#reward.mid { background: rgba(4,6,15,.25); justify-content: flex-start; padding-top: 70px; }
+#rewardCards button em { display: inline-block; font-style: normal; font-size: 10px; padding: 1px 8px; border-radius: 999px; background: #44507f; margin-bottom: 5px; }
+#rewardCards button.toy { border-color: #ffd98a; } #rewardCards button.toy em { background: #a8731c; }
+#rewardCards button.quirk { border-color: #c9a0ff; } #rewardCards button.quirk em { background: #6a3fb0; }
+#rewardCards button.evo { border-color: #ff9ec4; background: #4a2350; } #rewardCards button.evo em { background: #c0407a; }
+#rewardCards button i { display: block; font-style: normal; font-size: 10px; opacity: .75; margin-top: 5px; letter-spacing: 1px; }
+@media (max-width: 520px) { #rewardCards { gap: 6px; } #rewardCards button { padding: 7px 10px; } #reward.mid { padding-top: 60px; } }
+
+/* 壁が倒れるときの白い光 */
+#flash { position: absolute; inset: 0; background: #fff; opacity: 0; pointer-events: none; }
+#flash.go { animation: flash .55s ease-out; }
+@keyframes flash { 0% { opacity: .8; } 100% { opacity: 0; } }
